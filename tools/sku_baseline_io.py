@@ -23,6 +23,10 @@ from bestseller_monitor.sku_grouping import _new_group, apply_codes, apply_saved
 from bestseller_monitor.sku_matching import evidence_version
 
 REPO = Path(__file__).resolve().parents[1]
+V2_PACK_HASHES = {
+    'sets.csv': 'ef910e58c9df403b2495ff8127bdf9c85144dd02e2bf8575db954ce232dfb5ca',
+    'members.csv': '40f16d5099194b6b64c8eaab3d00a5b5474a530cf8168c1431940017d944c068',
+}
 
 
 def now():
@@ -100,17 +104,30 @@ def safe_id(value):
     return value
 
 
-def check_pack(pack, sets):
+def check_pack(pack, sets, version=None):
     if pack is None:
         raise ValueError('real input requires --pack for candidate boundary verification')
+    if version not in (None, 'v2-cross-shop-expanded'):
+        raise ValueError('unknown sample pack version')
+    hashes = {name: hashlib.sha256((Path(pack) / name).read_bytes()).hexdigest()
+              for name in ('sets.csv', 'members.csv')}
+    if version == 'v2-cross-shop-expanded' and hashes != V2_PACK_HASHES:
+        raise ValueError('v2 sample pack hash mismatch')
     with (Path(pack) / 'members.csv').open(encoding='utf-8-sig', newline='') as stream:
         rows = list(csv.DictReader(stream))
     with (Path(pack) / 'sets.csv').open(encoding='utf-8-sig', newline='') as stream:
         original_sets = list(csv.DictReader(stream))
     expected = [(r['set_id'], identity(r)) for r in rows]
     actual = [(s['id'], identity(m)) for s in sets for m in s['members']]
-    if len(original_sets) != 34 or len(rows) != 536 or len(set(expected)) != 536:
-        raise ValueError('original sample boundary must be 34 sets / 536 unique memberships')
+    count = 600 if version == 'v2-cross-shop-expanded' else 536
+    if len(original_sets) != 34 or len(rows) != count or len(set(expected)) != count:
+        raise ValueError(f'sample boundary must be 34 sets / {count} unique memberships')
+    if version == 'v2-cross-shop-expanded':
+        if len({identity(r) for r in rows}) != 600:
+            raise ValueError('v2 sample must contain 600 unique SKU identities')
+        strata = {k: sum(r['stratum'] == k for r in original_sets) for k in ('1-10', '11-25', '26-50')}
+        if strata != {'1-10': 12, '11-25': 12, '26-50': 10}:
+            raise ValueError('v2 sample strata mismatch')
     if len(sets) != 34 or sorted(expected) != sorted(actual):
         raise ValueError('candidate memberships differ from original sample pack')
     originals = {r['set_id']: r for r in original_sets}
@@ -123,7 +140,7 @@ def check_pack(pack, sets):
         for key in ('stratum', 'candidate_source'):
             if s.get(key) != original.get(key):
                 raise ValueError('candidate metadata differs from original sample pack')
-    return {name: hashlib.sha256((Path(pack) / name).read_bytes()).hexdigest() for name in ('sets.csv', 'members.csv')}
+    return hashes
 
 
 def load_input(path, *, pack=None):
@@ -214,7 +231,7 @@ def load_input(path, *, pack=None):
             exclusions = set(saved.get('excluded_skus', [])) | {k for pair in saved.get('excluded', []) for k in pair}
             if not refs <= set(saved_members) or not exclusions <= set(current):
                 raise ValueError('manual references outside frozen scope')
-    pack_hashes = check_pack(pack, sets) if not data['synthetic'] else None
+    pack_hashes = check_pack(pack, sets, data.get('sample_version')) if not data['synthetic'] else None
     return data, dict(manifest_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), assets=assets, pack=pack_hashes)
 
 

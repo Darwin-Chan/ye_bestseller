@@ -52,6 +52,23 @@ class BaselineFixtures:
         self.assertFalse(result['complete'])
         self.assertEqual(source.read_bytes(), before)
 
+    def test_cross_offer_report_uses_member_identities_not_source_label(self):
+        members = [self.member('1'), self.member('2')]
+        source = self.manifest(members)
+        data = json.loads(source.read_text(encoding='utf-8'))
+        data['sets'][0]['candidate_source'] = 'cross_offer_product_image_hash'
+        source.write_text(json.dumps(data), encoding='utf-8')
+        runner.run(source, self.config, self.root / 'same-offer')
+        result = json.loads((self.root / 'same-offer/sets/set-1/result.json').read_text(encoding='utf-8'))
+        self.assertFalse(result['cross_offer_constructed'])
+        members[1]['offer_id'] = 'other-offer'
+        members[1]['evidence_version'] = evidence_version(members[1])
+        data['sets'][0]['members'] = members
+        source.write_text(json.dumps(data), encoding='utf-8')
+        runner.run(source, self.config, self.root / 'cross-offer')
+        result = json.loads((self.root / 'cross-offer/sets/set-1/result.json').read_text(encoding='utf-8'))
+        self.assertTrue(result['cross_offer_constructed'])
+
 
 if __name__ == '__main__':
     unittest.main()
@@ -370,6 +387,49 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'memberships differ'):
                 runner.run(source, self.config, self.root / 'rejected', pack=pack)
         self.assertFalse((self.root / 'run').exists())
+
+    def test_v2_frozen_pack_precheck_is_offline_and_preserves_members(self):
+        import csv
+        import hashlib
+        from tools import sku_baseline_io
+
+        candidates, rows = [], []
+        for i in range(34):
+            size, stratum = ((2, '1-10') if i < 12 else
+                             (18, '11-25') if i < 24 else (36, '26-50'))
+            sid = f'set-{i:02}'
+            members = [self.member(f'{i}-{n}') for n in range(size)]
+            candidates.append(dict(id=sid, stratum=stratum, candidate_source='test', members=members))
+            rows.extend(dict(set_id=sid, **{k: m[k] for k in ('shop_key', 'offer_id', 'sku_id')}) for m in members)
+        source = self.manifest([self.member('unused')])
+        data = json.loads(source.read_text())
+        data.update(synthetic=False, sample_version='v2-cross-shop-expanded', sets=candidates)
+        source.write_text(json.dumps(data), encoding='utf-8')
+        pack = self.root / 'v2'
+        pack.mkdir()
+        for name, items in (('members.csv', rows), ('sets.csv', [dict(set_id=s['id'], stratum=s['stratum'],
+                            candidate_source=s['candidate_source'], candidate_size=len(s['members'])) for s in candidates])):
+            with (pack / name).open('w', encoding='utf-8', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(items[0]))
+                writer.writeheader()
+                writer.writerows(items)
+        hashes = {name: hashlib.sha256((pack / name).read_bytes()).hexdigest() for name in ('sets.csv', 'members.csv')}
+        with patch.dict(sku_baseline_io.V2_PACK_HASHES, hashes), patch('bestseller_monitor.matching.urlopen', side_effect=AssertionError('network forbidden')):
+            report = runner.run(source, self.config, self.root / 'v2-run', pack=pack)
+            original = (pack / 'members.csv').read_bytes()
+            (pack / 'members.csv').write_bytes(original + b'\n')
+            with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+                runner.run(source, self.config, self.root / 'bad-hash', pack=pack)
+            (pack / 'members.csv').write_bytes(original)
+            data['sets'][0]['members'][0], data['sets'][1]['members'][0] = data['sets'][1]['members'][0], data['sets'][0]['members'][0]
+            source.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'memberships differ'):
+                runner.run(source, self.config, self.root / 'bad-members', pack=pack)
+            data['sample_version'] = 'unknown'
+            source.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'unknown sample pack version'):
+                runner.run(source, self.config, self.root / 'bad-version', pack=pack)
+        self.assertEqual((report['sets'], report['members'], report['reported_members'], report['http_calls']), (34, 600, 600, 0))
 
     def test_two_uncoded_positives_cannot_bridge_different_codes(self):
         source = self.manifest([self.image_member('a', '#A#'), self.image_member('b', '#B#'), self.image_member('n')])

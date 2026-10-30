@@ -61,7 +61,7 @@ def candidate_result(candidate, snapshot, ledger, elapsed, mode, pair_coverage):
     pair_coverage.update(judgment_tasks=sum(t['branch'] == 'judgment' and len(t['members']) == 2 for t in tasks),
                          recommendation_tasks=sum(t['branch'] == 'recommendation' for t in tasks))
     return dict(set_id=candidate['id'], stratum=candidate['stratum'], candidate_source=candidate['candidate_source'],
-                cross_offer_constructed=candidate['candidate_source'] != 'same_offer',
+                cross_offer_constructed=len({(m['shop_key'], m['offer_id']) for m in members}) > 1,
                 denominator=len(members), all_pair_count=len(members) * (len(members) - 1) // 2,
                 coverage=pair_coverage, manual_source=candidate.get('manual', {}).get('provenance', '未采用人工约束'),
                 production_matching=snapshot.get('matching'), snapshot=snapshot, complete=not reasons,
