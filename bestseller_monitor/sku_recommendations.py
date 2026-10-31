@@ -49,13 +49,14 @@ def _legal_groups(snapshot, member, candidate_ids):
     return sorted(result, key=lambda g: g["id"])
 
 
-def _context(snapshot, member, groups):
+def _context(snapshot, member, groups, comparison_members=None):
     members = {identity(m): m for m in snapshot["members"]}
     return dict(rule=RULE_VERSION, analysis=[snapshot["start"], snapshot["end"]],
                 member=_member_context(member), candidates=[dict(
         id=g["id"], manual_membership=bool(g.get("manual_membership")),
         manual_members=sorted(g.get("manual_members", [])),
-        members=[_member_context(members[key]) for key in sorted(identity(r) for r in g["members"])])
+        members=[_member_context(members[key]) for key in sorted(
+            comparison_members(g) if comparison_members else (identity(r) for r in g["members"]))])
         for g in groups], constraints=dict(excluded=sorted(sorted(p) for p in snapshot.get("excluded", [])),
                                           excluded_skus=sorted(snapshot.get("excluded_skus", []))))
 
@@ -71,13 +72,13 @@ def _record_recommendation(member, result, cached, key, groups, note):
                   matching_note=note)
 
 
-def preserve_history(snapshot, member, previous, target, work):
+def preserve_history(snapshot, member, previous, target, work, comparison_members=None):
     """Keep a valid audit trail, without treating an unknown new alternative as unique."""
     audit = previous.get("recommendation")
     if not audit or audit.get("group_id") != target["id"] or audit.get("rule") != RULE_VERSION:
         return False
     groups = _legal_groups(snapshot, member, previous.get("candidate_groups", []))
-    context = _context(snapshot, member, groups)
+    context = _context(snapshot, member, groups, comparison_members)
     key = digest(context)
     if key != audit.get("context") or work.completed_result("recommendation", context, RULE_VERSION) is None:
         return False
@@ -87,7 +88,7 @@ def preserve_history(snapshot, member, previous, target, work):
     return True
 
 
-def apply(snapshot, config, *, stop=None, reload_manual=None, work):
+def apply(snapshot, config, *, stop=None, reload_manual=None, work, comparison_members=None):
     judge = ImageJudge(config) if config and config.mode != "disabled" else None
     for member in snapshot["members"]:
         if member.get("matching_state") != "pending_candidates":
@@ -100,12 +101,13 @@ def apply(snapshot, config, *, stop=None, reload_manual=None, work):
             continue  # changed human decisions win; do not invent a new choice
         member["candidate_groups"] = [g["id"] for g in groups]
         members = {identity(m): m for m in snapshot["members"]}
-        products = [member] + [members[identity(r)] for g in groups for r in g["members"]]
+        candidate_keys = [key for g in groups for key in (comparison_members(g) if comparison_members else (identity(r) for r in g["members"]))]
+        products = [member] + [members[key] for key in candidate_keys]
         if any(not m.get("image_data") for m in products):
-            work.record("recommendation", _context(snapshot, member, groups), [identity(member)], "missing_evidence")
+            work.record("recommendation", _context(snapshot, member, groups, comparison_members), [identity(member)], "missing_evidence")
             member.update(matching_note="多个候选，缺少图片证据；无法确定归属；暂时独立")
             continue
-        context = _context(snapshot, member, groups)
+        context = _context(snapshot, member, groups, comparison_members)
         key = digest(context)
         result, cached = work.execute("recommendation", context, [identity(member)], RULE_VERSION, key,
                                       lambda: judge.recommend(context, products))
@@ -115,7 +117,7 @@ def apply(snapshot, config, *, stop=None, reload_manual=None, work):
         if reload_manual:
             reload_manual()
         current = _legal_groups(snapshot, member, candidate_ids)
-        if _context(snapshot, member, current) != context:
+        if _context(snapshot, member, current, comparison_members) != context:
             continue  # applies equally to fresh and cached results
         selected = result["group_id"]
         target = next((g for g in current if g["id"] == selected), None)

@@ -31,6 +31,74 @@ class SkuMatchingTests(unittest.TestCase):
         boundary = patch("bestseller_monitor.matching.request_json", side_effect=respond)
         boundary.start(); self.addCleanup(boundary.stop)
 
+    def test_multi_sku_product_main_image_fallback_uses_one_representative_and_merges_siblings(self):
+        import json
+        self.observe("2026-09-07", [
+            dict(sku_id="z", sku_name="规格Z", sku_stock=100),
+            dict(sku_id="a", sku_name="规格A", sku_stock=100),
+        ], title="红色多规格", image=product_picture("red"))
+        self.observe("2026-09-14", [
+            dict(sku_id="z", sku_name="规格Z", sku_stock=90),
+            dict(sku_id="a", sku_name="规格A", sku_stock=90),
+        ], title="红色多规格", image=product_picture("red"))
+        self.seed("外部红色商品", shop="B01", image=product_picture("red"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        self.assertEqual(1, len(self.calls))
+        compared_names = [
+            json.loads(part["text"])["sku_name"]
+            for part in self.calls[0][0]
+            if part["type"] == "text" and "sku_name" in json.loads(part["text"])
+        ]
+        self.assertEqual(["规格A", ""], compared_names)
+        self.assertNotIn("规格Z", compared_names)
+        group = self.group_for(result, self.member("A01", "11", "a"))
+        self.assertEqual(3, group["sku_count"])
+        self.assertEqual(group["id"], self.group_for(result, self.member("A01", "11", "z"))["id"])
+        self.assertEqual(group["id"], self.group_for(result, self.member("B01", "11", "s"))["id"])
+        self.assertEqual("商品内默认同款", group["grouping_basis"])
+        sibling = next(m for m in result["members"] if m["sku_id"] == "z")
+        self.assertEqual("image_rule", sibling["matching_state"])
+        self.assertIn("仅使用第一个 SKU", sibling["matching_note"])
+
+    def test_single_sku_product_main_image_is_not_default_same_product_grouping(self):
+        self.seed("单规格红色", image=product_picture("red"))
+        self.seed("另一个红色商品", shop="B01", image=product_picture("red"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        self.assertEqual(1, len(self.calls))
+        group = self.group_for(result, self.member("A01", "11", "s"))
+        self.assertNotEqual("商品内默认同款", group["grouping_basis"])
+        self.assertFalse(group.get("same_product_grouping", False))
+
+    def test_mixed_sku_image_sources_do_not_trigger_main_image_fallback_rule(self):
+        from bestseller_monitor.db import SKU_IMAGE_OWN
+        import json
+        main = product_picture("red")
+        own = product_picture("blue")
+        for day, stock in [("2026-09-07", 100), ("2026-09-14", 90)]:
+            self.observe(day, [
+                dict(sku_id="own", sku_name="专图规格", sku_stock=stock,
+                     sku_image_evidence=dict(own, source=SKU_IMAGE_OWN)),
+                dict(sku_id="fallback", sku_name="代填规格", sku_stock=stock),
+            ], title="混合图片商品", image=main)
+        self.seed("外部商品", shop="B01", image=product_picture("red"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        compared_names = [
+            json.loads(part["text"])["sku_name"]
+            for content, _ in self.calls
+            for part in content
+            if part["type"] == "text" and "sku_name" in json.loads(part["text"])
+        ]
+        self.assertGreaterEqual(len(self.calls), 2)
+        self.assertIn("代填规格", compared_names)
+        fallback_group = self.group_for(result, self.member("A01", "11", "fallback"))
+        self.assertNotEqual("商品内默认同款", fallback_group["grouping_basis"])
+        self.assertFalse(fallback_group.get("same_product_grouping", False))
     def test_unique_image_target_adds_to_confirmed_group_and_reuses_judgment(self):
         a = self.seed("红 #A#", image=product_picture("red"))
         first = self.service.start("2026-09-07", "2026-09-14")

@@ -67,6 +67,8 @@ def _group_member_ids(group: dict) -> list[str]:
 def _grouping_basis(group: dict, present: list[dict]) -> str:
     if group.get("excluded_group"):
         return "人工排除"
+    if group.get("same_product_grouping"):
+        return "商品内默认同款"
     if any(m.get("matching_state") == "recommended" for m in present):
         return "人工归组＋多候选推荐增员" if group.get("manual_membership") else "多候选推荐归组"
     if group.get("image_grouping"):

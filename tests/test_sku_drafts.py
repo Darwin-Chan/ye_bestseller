@@ -346,7 +346,7 @@ class SkuDraftBrowserTests(unittest.TestCase):
     def test_sku_paging_selection_and_http_restart_restore_frozen_evidence(self):
         from playwright.sync_api import expect
         from test_analysis import serve
-        self.observe('2026-09-14',[dict(sku_id=f'p{i:02}',sku_name=f'规格{i:02}',sku_stock=100-i) for i in range(22)],offer='22',image=product_picture('blue'))
+        self.observe('2026-09-14',[dict(sku_id=f'p{i:02}',sku_name=f'规格{i:02}',sku_stock=100-i,**({'sku_image_evidence': dict(product_picture('blue'), source=SKU_IMAGE_OWN)} if i < 21 else {})) for i in range(22)],offer='22',image=product_picture('blue'))
         self.begin()
         expect(self.page.locator('#products [data-sku-group]')).to_have_count(20)
         self.page.locator('#next').click()

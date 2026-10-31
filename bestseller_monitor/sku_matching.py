@@ -1,6 +1,8 @@
 """Local SKU image judgments. Never read/write the legacy shared ledger."""
 from __future__ import annotations
 
+from collections import defaultdict
+
 from .sku_lifecycle import ModelWork
 
 from .matching import ImageJudge, digest, scored_pairs
@@ -10,6 +12,71 @@ RULE_VERSION = "sku-physical-object-v1"
 # 八票全部开放后这里不再挂「尚未开放」的说明；保留字段供页面统一渲染（票 08 收口）。
 LIMITATIONS: list[str] = []
 
+
+def _main_image_only_products(members):
+    """Find multi-SKU products whose SKUs all use only the product main image."""
+    by_product = defaultdict(list)
+    for member in members:
+        by_product[(member["shop_key"], member["offer_id"])].append(member)
+    result = {}
+    for product, product_members in by_product.items():
+        ordered = sorted(product_members, key=identity)
+        if len(ordered) > 1 and all(
+            member.get("image_source") == "product_main_same_observation"
+            and member.get("image_data")
+            for member in ordered
+        ):
+            result[product] = ordered
+    return result
+
+
+def _comparison_members(group, members, fallback_products):
+    """Return one comparison SKU for fallback-only products, preserving other products."""
+    by_product = defaultdict(list)
+    for ref in group["members"]:
+        key = identity(ref)
+        if key in members:
+            member = members[key]
+            by_product[(member["shop_key"], member["offer_id"])].append(key)
+    result = []
+    for product in sorted(by_product):
+        keys = sorted(by_product[product])
+        fallback = fallback_products.get(product)
+        if fallback:
+            representative = identity(fallback[0])
+            result.append(representative if representative in keys else keys[0])
+        else:
+            result.extend(keys)
+    return result
+
+
+def _merge_main_image_only_siblings(snapshot, fallback_products):
+    """Join fallback-only product SKUs after representative matching finishes."""
+    excluded = {frozenset(pair) for pair in snapshot.get("excluded", [])}
+    for product_members in fallback_products.values():
+        representative = identity(product_members[0])
+        target = next((group for group in snapshot["groups"]
+                       if any(identity(ref) == representative for ref in group["members"])), None)
+        if target is None or target.get("manual_membership") or target.get("excluded_group"):
+            continue
+        for sibling in product_members[1:]:
+            sibling_key = identity(sibling)
+            source = next((group for group in snapshot["groups"]
+                           if any(identity(ref) == sibling_key for ref in group["members"])), None)
+            if source is None or source is target or source.get("manual_membership") or source.get("excluded_group"):
+                continue
+            if len(source["members"]) != 1:
+                continue
+            if any(frozenset((sibling_key, other)) in excluded
+                   for other in (identity(ref) for ref in target["members"])):
+                continue
+            target["members"].append(source["members"].pop())
+            target["confirmed"] = False
+            target["same_product_grouping"] = True
+            sibling["added_to_group"] = True
+            sibling["matching_state"] = "image_rule"
+            sibling["grouping_basis"] = "商品内默认同款"
+            sibling["matching_note"] = "同商品多 SKU 均无专属图；跨商品判断仅使用第一个 SKU"
 
 def evidence_version(member):
     return digest([identity(member), member.get("product_name"), member.get("raw_sku_name"), member["matching_input"], member.get("image_hash"),
@@ -65,7 +132,15 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
     for key, m in members.items():
         if key not in protected and not m.get("image_data") and not m.get("merchant_code"):
             work.record("judgment", dict(member=key, evidence=evidence_version(m), rule=RULE_VERSION), [key], "missing_evidence")
-    eligible = sorted((m for m in members.values() if m.get("image_data")), key=identity)
+    fallback_products = _main_image_only_products(list(members.values()))
+    fallback_representatives = {
+        identity(product_members[0])
+        for product_members in fallback_products.values()
+    }
+    eligible = sorted((m for m in members.values()
+                       if m.get("image_data")
+                       and ((m.get("shop_key"), m.get("offer_id")) not in fallback_products
+                            or identity(m) in fallback_representatives)), key=identity)
     judge = ImageJudge(config) if config and config.mode != "disabled" else None
     positive = {}
     negative = set()
@@ -146,7 +221,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
                 continue
             if member.get("merchant_code") and not target.get("manual_membership"):
                 continue  # coded groups anchor automatic no-code arrivals, not the reverse
-            others = [identity(ref) for ref in target["members"]]
+            others = _comparison_members(target, members, fallback_products)
             if key in failed_members and not valid_history(key, target):
                 continue
             if (any(frozenset((key, other)) in positive for other in others)
@@ -162,7 +237,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         member = members[key]
         source, target = group_of[key], proposals[key]
         # A coded group is an anchor, not a way to pull a multi-candidate SKU.
-        target_ids = [identity(ref) for ref in target["members"]]
+        target_ids = _comparison_members(target, members, fallback_products)
         if len(source["members"]) != 1 or not target["members"]:
             continue
         if key in moved or any(members[other].get("matching_state") == "pending_candidates" for other in target_ids):
@@ -176,7 +251,8 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         if not all(_legal(snapshot, member, members[other]) and frozenset((key, other)) not in negative for other in target_ids):
             continue
         retained = (key in failed_members and valid_history(key, target)
-                    and preserve_history(snapshot, member, previous_members[key], target, work))
+                    and preserve_history(snapshot, member, previous_members[key], target, work,
+                                      comparison_members=lambda group: _comparison_members(group, members, fallback_products)))
         ref = source["members"].pop()
         target["members"].append(ref)
         target["confirmed"] = False
@@ -186,5 +262,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
                           matching_note="图文依据：" + "; ".join(e["reason"] for edge, e in positive.items() if key in edge and any(other in edge for other in target_ids)))
         target["image_grouping"] = True
         moved.add(key)
-    apply_recommendations(snapshot, config, stop=stop, reload_manual=reload_manual, work=work)
+    apply_recommendations(snapshot, config, stop=stop, reload_manual=reload_manual, work=work,
+                         comparison_members=lambda group: _comparison_members(group, members, fallback_products))
+    _merge_main_image_only_siblings(snapshot, fallback_products)
     _finish(snapshot)
