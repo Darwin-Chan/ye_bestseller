@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SKU 人工标注</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><strong>SKU 人工标注</strong><span id="progress">正在读取样本</span><button id="save" disabled>保存进度</button><label class="button">恢复进度<input id="restore" type="file" accept="application/json" hidden></label><button id="excel" disabled>导出复核表</button><button id="final" disabled>导出最终参照</button></header>
+<section class="run"><strong id="baseline-status">程序模型结果尚未导入</strong><input id="baseline-path" aria-label="第四步结果目录" placeholder="第四步结果目录"><button id="load-baseline">导入程序结果</button></section>
+<main><aside><label>候选集 <select id="set-select"></select></label><div id="set-list"></div></aside><div class="workspace">
+<div class="set-heading"><div><h1 id="set-name"></h1><div id="set-meta"></div></div><div id="set-state"></div></div>
+<div id="program-warning" class="notice">程序模型结果尚未导入</div>
+<details id="program-details"><summary>查看本集全部程序判断和任务</summary><pre id="program-tasks"></pre></details>
+<div class="toolbar"><label>标注人 <input id="annotator" disabled></label><label>目标组号 <input id="group-id" disabled placeholder="填写组号"></label><button id="assign" disabled>所选移入组</button><button id="split" disabled>所选分别拆组</button><button id="undetermined" disabled>标为未判断</button><button id="clear" disabled>移出人工组</button><button id="confirm" disabled>确认本集</button></div>
+<div class="boundary"><span>争议及编码例外：选中两个成员</span><select id="relation" disabled><option value="same">同款</option><option value="different">不同款</option></select><input id="boundary-reason" disabled placeholder="填写判断依据"><button id="add-boundary" disabled>记录边界</button></div>
+<div id="boundaries"></div><div id="members" class="members"></div>
+</div></main><dialog id="image-dialog"><button id="close-image" aria-label="关闭">关闭</button><img id="large-image" alt="SKU 图片放大"></dialog>
+<script src="/app.js"></script></body></html>
