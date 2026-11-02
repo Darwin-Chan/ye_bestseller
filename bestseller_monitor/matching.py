@@ -175,6 +175,7 @@ class MatchingConfig:
     # 判断预算下限（ADR-0040 决策 3）：召回分（共享 token 数）低于它的对不交模型判断。
     # 预算规则不是判定——被挡下的对保持「没判过」，不产生任何边；0 = 不设限（下限生效前的现状）。
     min_score: int = 4
+    sku_name_recall: bool = True
 
     def __post_init__(self):
         if self.mode not in ('disabled', 'direct', 'caption'):
@@ -183,6 +184,8 @@ class MatchingConfig:
             raise ValueError('同款并发须为1–8，候选上限须为1–20')
         if type(self.min_score) is not int or not 0 <= self.min_score <= 100:
             raise ValueError('同款判断分数下限须为0–100的整数，0 表示不设限')
+        if type(self.sku_name_recall) is not bool:
+            raise ValueError('SKU 名称召回开关必须为布尔值')
         for config in (self.model, self.vision):
             if config and (not config.endpoint.startswith(('https://', 'http://127.0.0.1:')) or not 0 < config.timeout <= 300):
                 raise ValueError('模型服务地址或超时无效')
@@ -471,7 +474,45 @@ def _shared_visible(tokens_a, tokens_b, postings, later_index):
     return sum(1 for token in small if token in big and later_index in postings.get(token, ()))
 
 
-def scored_pairs(products, limit):
+_SKU_NAME_NOISE = frozenset({
+    'default', 'sku', '默认', '默认单规格', '单规格', '单件', '标准', '标准款',
+    '随机', '颜色随机', '颜色任选', '混色', '多色', '任选', '其他', '其他颜色',
+})
+
+
+def _name_tokens(value, prefix, *, minimum_length=0):
+    """Return the same normalized two-character tokens used by product names."""
+    name = ''.join(c.lower() for c in value if c.isalnum())
+    if len(name) < minimum_length:
+        return set()
+    return {prefix + name[j:j+2] for j in range(max(0, len(name)-1))}
+
+
+def _sku_name_for_recall(product):
+    """Prefer the raw SKU name while preserving the existing single-SKU semantics."""
+    raw = product.get('raw_sku_name')
+    if isinstance(raw, str) and raw:
+        return raw
+    matching_input = product.get('matching_input')
+    if isinstance(matching_input, dict) and 'sku_name' in matching_input:
+        value = matching_input.get('sku_name') or ''
+        if value:
+            return value
+        if product.get('single_sku') is True:
+            return ''
+    value = product.get('sku_name')
+    return value if isinstance(value, str) else ''
+
+
+def _sku_name_tokens(product):
+    value = _sku_name_for_recall(product)
+    normalized = ''.join(c.lower() for c in value if c.isalnum())
+    if len(normalized) < 3 or normalized in _SKU_NAME_NOISE:
+        return set()
+    return _name_tokens(value, 's:', minimum_length=3)
+
+
+def scored_pairs(products, limit, *, sku_name_recall=True):
     """带分数的有界召回：{(i, j): 分数}，分数＝共享的召回 token 数（见 `_shared_visible`）。
 
     分数是**预算刻度**（低于 `MatchingConfig.min_score` 的对不交模型判断），不是同款判定；
@@ -481,8 +522,9 @@ def scored_pairs(products, limit):
     postings = defaultdict(list)
     features = []
     for i, p in enumerate(products):
-        name = ''.join(c.lower() for c in p.get('product_name', '') if c.isalnum())
-        tokens = {'t:'+name[j:j+2] for j in range(max(0, len(name)-1))}
+        tokens = _name_tokens(p.get('product_name', ''), 't:')
+        if sku_name_recall:
+            tokens.update(_sku_name_tokens(p))
         if p.get('image_data'):
             with Image.open(io.BytesIO(base64.b64decode(p['image_data'].split(',', 1)[1]))) as image:
                 pixels = list(image.convert('L').resize((8, 8)).tobytes())
@@ -509,9 +551,9 @@ def scored_pairs(products, limit):
     return pairs
 
 
-def candidate_pairs(products, limit):
+def candidate_pairs(products, limit, *, sku_name_recall=True):
     """Bounded inverted-index recall; features retrieve, never decide sameness."""
-    return sorted(scored_pairs(products, limit))
+    return sorted(scored_pairs(products, limit, sku_name_recall=sku_name_recall))
 
 
 def summarize_group(group, products_by_id):
@@ -916,7 +958,9 @@ class MatchingService:
             floor = self.config.min_score
             blocked = set()          # 版本对：分数＜下限且没判过，不交模型
             blocked_members = set()  # 出现过在挡下的对里的商品身份：定稿时再看它进没进已判对
-            for (i, j), score in sorted(scored_pairs(eligible, self.config.candidates).items()):
+            for (i, j), score in sorted(scored_pairs(
+                    eligible, self.config.candidates,
+                    sku_name_recall=self.config.sku_name_recall).items()):
                 a, b = eligible[i], eligible[j]
                 pair = digest(sorted([version(a), version(b)]))
                 pair_members[(identity(a), identity(b))] = pair

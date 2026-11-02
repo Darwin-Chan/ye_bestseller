@@ -4,6 +4,7 @@ mode = "direct"
 concurrency = 2
 candidates = 6
 min_score = 4
+sku_name_recall = false
 [matching.model]
 endpoint = "https://offline.invalid/v1/chat/completions"
 model = "frozen-test-model"

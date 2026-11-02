@@ -31,7 +31,8 @@ from tools.sku_baseline_transport import RequestLedger, run_lock, validate_prici
 def coverage(snapshot, config):
     """Audit recall without changing its candidates or production ordering."""
     eligible = sorted((m for m in snapshot['members'] if m.get('image_data')), key=identity)
-    pairs = scored_pairs(eligible, config.candidates)
+    pairs = scored_pairs(eligible, config.candidates,
+                         sku_name_recall=config.sku_name_recall)
     return dict(image_members=len(eligible), recalled_pairs=len(pairs),
                 score_qualified_pairs=sum(score >= config.min_score for score in pairs.values()),
                 total_image_pairs=len(eligible) * (len(eligible) - 1) // 2)

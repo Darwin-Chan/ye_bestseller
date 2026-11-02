@@ -66,7 +66,7 @@ def source_version():
 def load_config(path):
     # Only the matching section is read. Runtime database/cache paths are never opened.
     raw = tomllib.loads(Path(path).read_text(encoding='utf-8-sig'))['matching']
-    fields = ('mode', 'concurrency', 'candidates', 'min_score')
+    fields = ('mode', 'concurrency', 'candidates', 'min_score', 'sku_name_recall')
     defaults = MatchingConfig(cache=Path('unused'))
     frozen = {k: raw.get(k, getattr(defaults, k)) for k in fields}
     for kind in ('model', 'vision'):

@@ -20,6 +20,8 @@ mode = "disabled"
 cache = "../data/matching.sqlite"
 concurrency = 2
 candidates = 6
+# SKU 名称作为独立召回信号；名称只产生候选，不直接判定同款。
+sku_name_recall = true
 # 判断预算下限：召回分（名称双字片段与图片感知特征的共享 token 数）低于它的商品对不交模型
 # 判断。这是预算规则不是判定——被挡下的对保持「没判过」（未知，不是判否），不产生任何边；
 # 0 = 不设限（等价于下限生效前的现状）。跨机「分组对一眼一致」要求各机同值，与 candidates

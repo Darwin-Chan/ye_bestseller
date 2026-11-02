@@ -289,7 +289,8 @@ def replay(cache, *, store=None, config=None, weights=DEFAULT_WEIGHTS, min_score
         floor = min_score if min_score is not None else (
             settings.min_score if settings is not None else DEFAULT_MIN_SCORE)
 
-        scores = scored_pairs(products, candidates)
+        scores = scored_pairs(products, candidates,
+                              sku_name_recall=settings.sku_name_recall if settings is not None else True)
         positive, negative = _judged_edges(conn, signature)
         # 判断表的主键是（版本对, 署名）——认一条判断就用同一个摘要，式样与 `_suggest` 里
         # 那一处内联相同（那是生产唯一铸法，没有可 import 的函数）。

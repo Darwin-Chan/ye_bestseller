@@ -73,6 +73,17 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertNotEqual("商品内默认同款", group["grouping_basis"])
         self.assertFalse(group.get("same_product_grouping", False))
 
+    def test_same_sku_name_is_only_a_candidate_and_still_calls_llm(self):
+        self.result = dict(same=False, confidence=.95, reason="仅名称相似，主体不同")
+        self.seed("红色大号", title="完全不同商品甲", image=product_picture("red"))
+        self.seed("蓝色大号", shop="B01", title="完全不同商品乙", image=product_picture("blue"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        self.assertEqual(1, len(self.calls))
+        self.assertIn("sku_name", self.calls[0][0][0]["text"])
+        self.assertEqual(2, len(result["groups"]))
+
     def test_mixed_sku_image_sources_do_not_trigger_main_image_fallback_rule(self):
         from bestseller_monitor.db import SKU_IMAGE_OWN
         import json

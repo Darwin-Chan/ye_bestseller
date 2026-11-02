@@ -128,7 +128,8 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
             m.update(matching_state="unjudged", matching_note="尚未完成图文判断；暂时独立")
     options = snapshot.setdefault("matching_options", {})
     if config:
-        options.update(candidates=config.candidates, min_score=config.min_score)
+        options.update(candidates=config.candidates, min_score=config.min_score,
+                      sku_name_recall=config.sku_name_recall)
     for key, m in members.items():
         if key not in protected and not m.get("image_data") and not m.get("merchant_code"):
             work.record("judgment", dict(member=key, evidence=evidence_version(m), rule=RULE_VERSION), [key], "missing_evidence")
@@ -145,7 +146,9 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
     positive = {}
     negative = set()
     failed_pairs = {}
-    for (i, j), score in sorted(scored_pairs(eligible, options.get("candidates", 12)).items()):
+    for (i, j), score in sorted(scored_pairs(
+            eligible, options.get("candidates", 12),
+            sku_name_recall=options.get("sku_name_recall", True)).items()):
         if reload_manual:
             reload_manual()
             group_of = {identity(ref): g for g in snapshot["groups"] for ref in g["members"]}

@@ -80,6 +80,16 @@ class FloorConfigTests(unittest.TestCase):
         self.assertEqual(AnalysisConfig.from_file(path).matching.min_score, 4)
 
 
+    def test_config_file_reads_sku_name_recall_and_rejects_non_boolean(self):
+        path = Path(self.tmp.name)/'analysis.toml'
+        path.write_text('[analysis]\ndatabase="inventory.sqlite"\n[matching]\nmode="direct"\nsku_name_recall=false\n',
+                        encoding='utf-8')
+        self.assertFalse(AnalysisConfig.from_file(path).matching.sku_name_recall)
+        for bad in (0, 1, 'false', None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                MatchingConfig(Path(self.tmp.name)/'c.sqlite', sku_name_recall=bad)
+
+
 class FloorScoreTests(unittest.TestCase):
     """召回入口：分数＝共享 token 数，candidate_pairs 返回同一批对、只丢分数。"""
 
@@ -108,6 +118,58 @@ class FloorScoreTests(unittest.TestCase):
         scores = scored_pairs(products, 6)
         self.assertEqual(scores[(0, 1)], 4)     # 早入表的两件：四个视觉 token 全算
         self.assertEqual(scores[(0, 129)], 0)   # 晚入表的 129 号：一个都不算
+
+    @staticmethod
+    def sku_product(number, product_name, sku_name, *, single_sku=False):
+        return dict(shop_key='S'+str(number), offer_id=str(number), product_name=product_name,
+                    raw_sku_name=sku_name, single_sku=single_sku,
+                    matching_input=dict(product_name=product_name,
+                                        sku_name='' if single_sku else sku_name),
+                    image_data=None)
+
+    def test_sku_name_only_overlap_adds_a_candidate_and_can_be_disabled(self):
+        products = [self.sku_product(1, '甲', '红色大号'),
+                    self.sku_product(2, '乙', '蓝色大号')]
+        self.assertEqual(scored_pairs(products, 6, sku_name_recall=False), {})
+        scores = scored_pairs(products, 6, sku_name_recall=True)
+        self.assertEqual(set(scores), {(0, 1)})
+        self.assertGreaterEqual(scores[(0, 1)], 1)
+
+    def test_empty_noise_and_short_sku_names_do_not_add_candidates(self):
+        cases = [('', ''), ('默认(单规格)', '默认(单规格)'), ('红', '蓝')]
+        for left, right in cases:
+            with self.subTest(left=left, right=right):
+                products = [self.sku_product(1, '甲', left), self.sku_product(2, '乙', right)]
+                self.assertEqual(scored_pairs(products, 6), {})
+
+    def test_sku_name_signal_deduplicates_with_product_and_image_signals(self):
+        products = [self.sku_product(1, '月牙杯', '红色大号'),
+                    self.sku_product(2, '月牙杯', '蓝色大号')]
+        products[0].update(image_data='data:image/png;base64,' + base64.b64encode(bitmap(LEFT)).decode())
+        products[1].update(image_data='data:image/png;base64,' + base64.b64encode(bitmap(LEFT)).decode())
+        scores = scored_pairs(products, 6)
+        self.assertEqual(list(scores), [(0, 1)])
+        self.assertEqual(len(scores), len(set(scores)))
+
+    def test_sku_name_candidates_keep_limit_and_stable_order(self):
+        products = [self.sku_product(i, chr(0x4e00 + i), '红色大号') for i in range(2)]
+        first = scored_pairs(products, 1)
+        second = scored_pairs(products, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(set(first), {(0, 1)})
+
+    def test_single_sku_default_display_name_is_not_recalled(self):
+        products = [self.sku_product(1, '甲', '默认(单规格)', single_sku=True),
+                    self.sku_product(2, '乙', '默认(单规格)', single_sku=True)]
+        self.assertEqual(scored_pairs(products, 6), {})
+
+    def test_raw_sku_name_has_priority_over_matching_input(self):
+        products = [self.sku_product(1, '甲', '红色大号'),
+                    self.sku_product(2, '乙', '蓝色大号')]
+        products[0]['matching_input']['sku_name'] = '完全不同'
+        products[1]['matching_input']['sku_name'] = '完全不同'
+        scores = scored_pairs(products, 6)
+        self.assertEqual(set(scores), {(0, 1)})
 
 
 class FloorSuggestTests(unittest.TestCase):
