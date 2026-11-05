@@ -445,7 +445,6 @@ class VisitArchiveTests(unittest.TestCase):
     身份（轮次 + 商品编号）由调用方给；本 seam 只把闭包塞进 `ReadyDetailVisit` 与两个 deny
     出口。这里测「写没写、写在哪、写的是什么、身份缺了会不会崩」这几件外部可见的事。
     """
-
     DENY_URL = "https://s.1688.com/bsop-punish?x=1"
 
     def setUp(self):
@@ -555,6 +554,199 @@ class VisitArchiveTests(unittest.TestCase):
         self.assertIsInstance(result, detail_visit.DeniedVisit)
         self.assertEqual(result.evidence.path, "round_7/11.html")
         self.assertEqual(self.archived("round_7/11.html"), "<html>deny-late</html>")
+
+
+class UnknownPageArchiveTests(unittest.TestCase):
+    """未知页最终失败点的 HTML 存证与 `page_unknown` 事件（unknown-page-archive）。"""
+
+    TARGET = "https://detail.1688.com/offer/38602738317.html"
+    WRONG = "https://page.1688.com/shtml/static/wrongpage.html"
+    HOME = "https://www.1688.com/?spm=a260k.24848612.notfound&theme=index"
+
+    def setUp(self):
+        self.cfg = crawler_cfg()
+        self.events = []
+
+    def emit(self, event, **kw):
+        self.events.append((event, kw))
+
+    def unknown_events(self):
+        return [kw for event, kw in self.events if event == "page_unknown"]
+
+    def begin(self, page, **kw):
+        kw.setdefault("round_id", 7)
+        kw.setdefault("offer_id", "card-p2-i11")
+        kw.setdefault("emit", self.emit)
+        target = kw.pop("target_url", self.TARGET)
+        return detail_visit.begin_detail_visit(
+            lambda: detail_visit.OpenedDetail(page, target_url=target), self.cfg, **kw)
+
+    def archived(self, name):
+        return (self.cfg.raw_page_dir / "round_7" / name).read_text(encoding="utf-8")
+
+    def page_files(self):
+        directory = self.cfg.raw_page_dir / "round_7"
+        return sorted(p.name for p in directory.glob("*")) if directory.exists() else []
+
+    def test_a_transient_404_is_archived_before_it_redirects_home(self):
+        """现场形状：窗口先空壳、再 404、随后跳首页；存的是 404 那份，事件记最终首页。"""
+        page = FakePage("about:blank", body="", html="<html><body>blank</body></html>",
+                        states=[
+                            {"loaded": False, "url": "about:blank", "title": "",
+                             "ready_state": "loading", "body": ""},
+                            {"loaded": True, "business": False, "url": self.WRONG,
+                             "title": "404-阿里巴巴", "ready_state": "complete",
+                             "body": "页面不存在", "html": "<html><body>404</body></html>"},
+                            {"loaded": True, "business": False, "url": self.HOME,
+                             "title": "阿里巴巴", "ready_state": "complete",
+                             "body": "首页", "html": "<html><body>home</body></html>"},
+                        ])
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            with self.assertRaises(guard.PageEvidenceUnavailable):
+                self.begin(page)
+
+        self.assertEqual(self.page_files(), ["38602738317.unknown.html"])
+        self.assertEqual(self.archived("38602738317.unknown.html"),
+                         "<html><body>404</body></html>")
+        [event] = self.unknown_events()
+        self.assertEqual(event["offer_id"], "38602738317")
+        note = event["note"]
+        for fragment in (
+                "stage=settle", "snapshot=first-unknown", "reason=context-unknown",
+                f"url={self.WRONG}", "title=404-阿里巴巴", "ready_state=complete",
+                f"final_url={self.HOME}", "final_title=阿里巴巴",
+                "identity=38602738317", "card=card-p2-i11",
+                "archive=round_7/38602738317.unknown.html"):
+            self.assertIn(fragment, note)
+
+    def test_a_shell_that_never_loads_archives_the_final_state(self):
+        page = FakePage("about:blank", body="", html="<html><body></body></html>",
+                        not_ready_reads=10 ** 9)
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            with self.assertRaises(guard.PageEvidenceUnavailable):
+                self.begin(page, offer_id="11")
+
+        self.assertEqual(self.page_files(), ["11.unknown.html"])
+        [event] = self.unknown_events()
+        self.assertIn("snapshot=final", event["note"])
+        self.assertIn("reason=not-loaded", event["note"])
+        self.assertIn("html_len=", event["note"])
+
+    def test_a_page_that_recovers_inside_the_window_leaves_nothing(self):
+        page = FakePage(PRODUCT_URL, unknown_reads=2, html="<html>detail</html>")
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            visit = self.begin(page)
+
+        self.assertIsInstance(visit, detail_visit.ReadyDetailVisit)
+        self.assertEqual(self.page_files(), [])
+        self.assertEqual(self.unknown_events(), [])
+
+    def test_a_late_unknown_while_reading_is_archived(self):
+        page = FakePage(PRODUCT_URL, business=True, html="<html>detail</html>")
+        visit = self.begin(page, offer_id="11")
+        self.assertIsInstance(visit, detail_visit.ReadyDetailVisit)
+
+        page.business = False
+        page.url = self.WRONG
+        page.title = "404-阿里巴巴"
+        page.body = "页面不存在"
+        page.html = "<html><body>404</body></html>"
+        with self.assertRaises(guard.PageEvidenceUnavailable):
+            visit.observe(PRODUCT_URL)
+
+        self.assertEqual(self.page_files(), ["11.unknown.html"])
+        [event] = self.unknown_events()
+        self.assertIn("stage=observe", event["note"])
+        self.assertIn("snapshot=final", event["note"])
+        self.assertIn(f"url={self.WRONG}", event["note"])
+        self.assertEqual(self.archived("11.unknown.html"), "<html><body>404</body></html>")
+
+    def test_deny_and_intervention_do_not_add_an_unknown_archive(self):
+        deny = FakePage("https://s.1688.com/bsop-punish?x=1", html="<html>deny</html>")
+        visit = self.begin(deny, offer_id="11")
+        self.assertIsInstance(visit, detail_visit.DeniedVisit)
+        self.assertEqual(self.page_files(), ["11.html"])
+        self.assertEqual(self.unknown_events(), [])
+
+        slider = FakePage(PRODUCT_URL, body="请按住滑块")
+
+        def ready(page_, cfg, **kwargs):
+            kwargs["on_intervention"](page_, "slider", "slider-body:请按住滑块")
+            return False
+
+        with patch.object(detail_visit, "ready_detail_page", side_effect=ready):
+            visit = self.begin(slider, offer_id="11")
+        self.assertIsInstance(visit, detail_visit.ReadyDetailVisit)
+        self.assertEqual(self.page_files(), ["11.html", "11.slider.html"])
+        self.assertEqual(self.unknown_events(), [])
+
+    def test_a_business_page_leaves_nothing(self):
+        page = FakePage(PRODUCT_URL)
+        visit = self.begin(page)
+
+        self.assertIsInstance(visit, detail_visit.ReadyDetailVisit)
+        self.assertEqual(self.page_files(), [])
+        self.assertEqual(self.unknown_events(), [])
+
+    def test_a_write_failure_still_raises_and_records_the_event(self):
+        page = FakePage(PRODUCT_URL, business=False, html="<html>unknown</html>")
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(detail_visit.raw_pages, "save_unknown_page",
+                          side_effect=OSError("磁盘不可写")), \
+             patch.object(waiting, "time", clock):
+            with self.assertRaises(guard.PageEvidenceUnavailable):
+                self.begin(page)
+
+        self.assertEqual(self.page_files(), [])
+        [event] = self.unknown_events()
+        self.assertIn("archive_unreadable=1", event["note"])
+        self.assertIn("html_len=", event["note"])
+
+    def test_an_unreadable_html_does_not_change_the_stop(self):
+        class BrokenHtml(FakePage):
+            def locator(self, selector):
+                if selector == "html":
+                    raise OSError("html unreadable")
+                return super().locator(selector)
+
+        page = BrokenHtml(PRODUCT_URL, business=False)
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            with self.assertRaises(guard.PageEvidenceUnavailable):
+                self.begin(page)
+
+        self.assertEqual(self.page_files(), [])
+        [event] = self.unknown_events()
+        self.assertIn("html_unreadable=1", event["note"])
+        self.assertIn("archive_unreadable=1", event["note"])
+        self.assertIn("reason=context-unknown", event["note"])
+
+    def test_a_closed_page_keeps_the_stop_and_records_unreadable(self):
+        class ClosedPage:
+            url = PRODUCT_URL
+
+            def evaluate(self, expression):
+                raise OSError("page closed")
+
+            def locator(self, selector):
+                raise OSError("page closed")
+
+        page = ClosedPage()
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            with self.assertRaises(guard.PageEvidenceUnavailable):
+                self.begin(page)
+
+        self.assertEqual(self.page_files(), [])
+        [event] = self.unknown_events()
+        self.assertIn("reason=unreadable", event["note"])
+        self.assertIn("title_unreadable=1", event["note"])
+        self.assertIn("ready_state_unreadable=1", event["note"])
+        self.assertIn("html_unreadable=1", event["note"])
+        self.assertIn("archive_unreadable=1", event["note"])
 
 
 if __name__ == "__main__":

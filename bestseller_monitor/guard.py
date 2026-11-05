@@ -32,8 +32,27 @@ class RoundPauseRequired(RuntimeError):
     """轮次必须暂停并保留进度，等待后续人工或环境恢复。"""
 
 
+# `PageEvidenceUnavailable.reason` 的三种稳定取值：只用于事后留证与区分，不参与任何判定。
+PAGE_EVIDENCE_NOT_LOADED = "not-loaded"
+PAGE_EVIDENCE_UNREADABLE = "unreadable"
+PAGE_EVIDENCE_CONTEXT_UNKNOWN = "context-unknown"
+
+
 class PageEvidenceUnavailable(RoundPauseRequired):
-    """页面读取不可靠；不能据此继续采集或宣称解除。"""
+    """页面读取不可靠；不能据此继续采集或宣称解除。
+
+    `reason` / `url` / `title` / `ready_state` 是判读那一刻的只读事实，供调用方在最终
+    失败点留证；判据一个都不读它们，异常消息与判定行为保持不变。
+    """
+
+    def __init__(self, message: str = "", *, reason: str | None = None,
+                 url: str | None = None, title: str | None = None,
+                 ready_state: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.url = url
+        self.title = title
+        self.ready_state = ready_state
 
 
 class InterventionTimeout(RoundPauseRequired):
@@ -206,17 +225,23 @@ def captcha_visible(page, *, strict: bool = False) -> bool:
 
 @dataclass(frozen=True)
 class _PageEvidence:
-    """页面上的三样证据：地址、正文、可见验证容器。"""
+    """页面上的证据：地址、正文、可见验证容器，以及判读时的 title / readyState。
+
+    `title` 与 `ready_state` 只随异常交出去供事后留证，判据不读它们（`identity_page`
+    仍只由 title 正则与 `validateParams` 表单决定，见 `_page_evidence`）。
+    """
 
     url: str
     body: str
     captcha: bool
     identity_page: bool = False
     business_page: bool = False
+    title: str = ""
+    ready_state: str = ""
 
 
 def _page_evidence(page) -> _PageEvidence:
-    """读一次页面上的三样证据。
+    """读一次页面上的证据。
 
     判据与它的解除判定都从这一份读起（ADR-0030）。各读各的就会给出互相矛盾的答案，
     而「要人工介入」与「介入已经解除」本来就是同一件事的两种读法。
@@ -225,7 +250,11 @@ def _page_evidence(page) -> _PageEvidence:
     验明的当前前端模块标记——旧表在真机详情页 0 命中（`.sku-selection` 在 air.1688.com
     的 iframe 里、顶层看不见），正常详情页曾被判「页面上下文未知」停轮；回归见
     `tests/fixtures/offer-detail-gallery.html`。
+
+    `title` / `readyState` 在同一次 DOM 读取里带出，只随异常交出去留证；判据不读它们。
     """
+    context = None
+    url = None
     try:
         context = page.evaluate(r"""() => {
             const visible = e => !!e && e.getClientRects().length > 0;
@@ -237,23 +266,55 @@ def _page_evidence(page) -> _PageEvidence:
                 business: anyVisible('#offer-detail, .offer-detail, #mod-detail-title, '
                     + '.mod-detail-title, .detail-gallery, .sku-selection, img.main-picture, '
                     + '.sm-offer-list, .offer-list, .no-result, .empty-result, '
-                    + '#gallery, [data-module="od_picture_gallery"], .module-od-picture-gallery')
+                    + '#gallery, [data-module="od_picture_gallery"], .module-od-picture-gallery'),
+                title: document.title,
+                ready_state: document.readyState
             };
         }""")
+        title = _context_text(context, "title")
+        ready_state = _context_text(context, "ready_state")
         # 先看文档在不在：不在就是还没到，不必再读正文与验证容器——无 body 时
         # `inner_text` 会挂起等挂载（至多 3 秒），就绪窗口里每个未就绪探针都会白付这笔等待。
         if not context["loaded"]:
-            raise PageEvidenceUnavailable("页面尚未可靠加载，不能确认业务状态")
+            raise PageEvidenceUnavailable("页面尚未可靠加载，不能确认业务状态",
+                                          reason=PAGE_EVIDENCE_NOT_LOADED,
+                                          url=_safe_page_url(page),
+                                          title=title, ready_state=ready_state)
         text = body_text(page, strict=True)
         if not text.strip():
-            raise PageEvidenceUnavailable("页面尚未可靠加载，不能确认业务状态")
+            raise PageEvidenceUnavailable("页面尚未可靠加载，不能确认业务状态",
+                                          reason=PAGE_EVIDENCE_NOT_LOADED,
+                                          url=_safe_page_url(page),
+                                          title=title, ready_state=ready_state)
         captcha = captcha_visible(page, strict=True)
-        return _PageEvidence(page.url or "", text, captcha,
-                             context["identity"], context["business"])
+        url = page.url or ""
+        return _PageEvidence(url, text, captcha,
+                             context["identity"], context["business"],
+                             title=title, ready_state=ready_state)
     except PageEvidenceUnavailable:
         raise
     except Exception as exc:
-        raise PageEvidenceUnavailable("页面证据读取失败，不能确认业务状态") from exc
+        raise PageEvidenceUnavailable(
+            "页面证据读取失败，不能确认业务状态", reason=PAGE_EVIDENCE_UNREADABLE,
+            url=(url if url is not None else _safe_page_url(page)),
+            title=(_context_text(context, "title") if context is not None else None),
+            ready_state=(_context_text(context, "ready_state") if context is not None else None),
+        ) from exc
+
+
+def _context_text(context, key: str) -> str:
+    """从 `page.evaluate` 的结果里取一个字符串；替身给出的非字符串值按空串处理。"""
+    value = context.get(key, "") if context is not None else ""
+    return value if isinstance(value, str) else ""
+
+
+def _safe_page_url(page) -> str | None:
+    """读页面地址用于留证；读不成交回 None，不改变判读分支（ADR-0056）。"""
+    try:
+        value = page.url or ""
+    except Exception:  # noqa: BLE001
+        return None
+    return value if isinstance(value, str) else None
 
 
 @dataclass(frozen=True)
@@ -309,7 +370,10 @@ def intervention_detail(page) -> Intervention | None:
     evidence = _page_evidence(page)
     found = _intervention_detail(evidence)
     if found is None and (evidence.identity_page or not evidence.business_page):
-        raise PageEvidenceUnavailable("页面上下文未知，不能确认业务页面可用")
+        raise PageEvidenceUnavailable(
+            "页面上下文未知，不能确认业务页面可用",
+            reason=PAGE_EVIDENCE_CONTEXT_UNKNOWN,
+            url=evidence.url, title=evidence.title, ready_state=evidence.ready_state)
     return found
 
 

@@ -41,6 +41,26 @@ class RawPagesTests(unittest.TestCase):
         self.assertEqual(path.parent, self.cfg.raw_page_dir / "round_7")
         self.assertEqual(path.name, "intervention_A01.login.html")
 
+    def test_an_unknown_page_carries_the_identity(self):
+        path = raw_pages.save_unknown_page(self.cfg, 7, "38602738317", "<html>u</html>")
+        self.assertEqual(path, self.cfg.raw_page_dir / "round_7" / "38602738317.unknown.html")
+        self.assertEqual(path.read_text(encoding="utf-8"), "<html>u</html>")
+
+    def test_the_same_identity_keeps_every_unknown_page(self):
+        """同一轮续跑再次撞到同一身份时保留上一份，不覆盖。"""
+        first = raw_pages.save_unknown_page(self.cfg, 7, "card-p4-i24", "<html>1</html>")
+        second = raw_pages.save_unknown_page(self.cfg, 7, "card-p4-i24", "<html>2</html>")
+        self.assertEqual(first.name, "card-p4-i24.unknown.html")
+        self.assertEqual(second.name, "card-p4-i24.unknown-2.html")
+        self.assertEqual(first.read_text(encoding="utf-8"), "<html>1</html>")
+        self.assertEqual(second.read_text(encoding="utf-8"), "<html>2</html>")
+
+    def test_unknown_does_not_collide_with_deny_or_intervention(self):
+        deny = raw_pages.save_detail_page(self.cfg, 7, "11", "<html>d</html>")
+        slider = raw_pages.save_intervention_page(self.cfg, 7, "11", "slider", "<html>s</html>")
+        unknown = raw_pages.save_unknown_page(self.cfg, 7, "11", "<html>u</html>")
+        self.assertEqual(len({deny, slider, unknown}), 3)
+
     def test_relpath_is_relative_to_the_raw_dir(self):
         path = raw_pages.save_detail_page(self.cfg, 7, "11", "<html>x</html>")
         self.assertEqual(raw_pages.relpath(self.cfg, path), "round_7/11.html")
