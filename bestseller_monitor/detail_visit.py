@@ -2,20 +2,26 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 
 from . import detail, raw_pages, waiting
 from .config import Config
-from .guard import (DenyTracker, PageEvidenceUnavailable, RoundDenyExceeded, ShopDenyExceeded,
-                    intervention_kind, is_deny_url, ready_detail_page)
+from .guard import (DenyTracker, PAGE_EVIDENCE_CONTEXT_UNKNOWN, PageEvidenceUnavailable,
+                    RoundDenyExceeded, ShopDenyExceeded, intervention_kind, is_deny_url,
+                    ready_detail_page)
 
 log = logging.getLogger(__name__)
 
 DETAIL_READY_TIMEOUT_SEC = 10.0
 DETAIL_READY_POLL_SEC = 0.25
 BROWSER_IO_ERRORS = (PlaywrightError, TimeoutError, OSError, ConnectionError)
+# 未知页 HTML 的有界读取上限：这条路径的页面可能已经卡死，page.content() 没有 timeout。
+UNKNOWN_ARCHIVE_TIMEOUT_MS = 3000
+_OFFER_PATH_RE = re.compile(r"/(?:offer|item)/(\d+)\.html")
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,17 @@ class DeniedVisit:
     evidence: raw_pages.RawPageReference | None = None
 
 
+@dataclass(frozen=True)
+class _UnknownSnapshot:
+    """未知页的一次判读快照；`html` 为 `None` 表示读不成，空串表示读到空文档。"""
+
+    html: str | None
+    reason: str | None
+    url: str | None
+    title: str | None
+    ready_state: str | None
+
+
 @dataclass
 class ReadyDetailVisit:
     """已通过初次 guard、可读取一次当前详情页的 capability。"""
@@ -71,6 +88,8 @@ class ReadyDetailVisit:
     evidence: raw_pages.RawPageReference | None = None
     #: 命中 deny 时留证：`(html) -> RawPageReference | None`。
     _archive_deny: object = None
+    #: 最终判不出页面时留证：`(page, exc, stage, first) -> None`。
+    _on_page_unknown: object = None
     _intervention_state: dict | None = None
 
     def observe(self, product_url: str) -> detail.Observation | DeniedVisit:
@@ -120,8 +139,16 @@ class ReadyDetailVisit:
                 return detail.observe_html(html, product_url)
             return None
 
+        def probed():
+            """探针的留证外壳：未知页在异常上抛前存一份，读取/写盘失败都不改变控制流。"""
+            try:
+                return probe()
+            except PageEvidenceUnavailable as exc:
+                _run_page_unknown(self._on_page_unknown, self._page, exc, "observe")
+                raise
+
         while True:
-            outcome = waiting.until(probe, timeout_sec=DETAIL_READY_TIMEOUT_SEC,
+            outcome = waiting.until(probed, timeout_sec=DETAIL_READY_TIMEOUT_SEC,
                                     poll_sec=DETAIL_READY_POLL_SEC,
                                     describe="详情页可读")
             if outcome is waiting.EXTEND:
@@ -162,10 +189,178 @@ class ReadyDetailVisit:
             return detail.Observation.read_failed(exc)
 
 
+def _read_unknown_html(page) -> str | None:
+    """未知页 HTML 的有界读取；`None` = 读不成，空串 = 读到的文档为空。"""
+    try:
+        html = page.locator("html").evaluate(
+            "el => el.outerHTML", timeout=UNKNOWN_ARCHIVE_TIMEOUT_MS)
+    except Exception:  # noqa: BLE001 - 取证永远不改变控制流
+        log.debug("未知页 HTML 读取失败，忽略", exc_info=True)
+        return None
+    return html if isinstance(html, str) else None
+
+
+def _page_url(page) -> str | None:
+    """读当前地址；读不成交回 None（读不成不是空地址，ADR-0056）。"""
+    try:
+        value = page.url or ""
+    except Exception:  # noqa: BLE001
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _snapshot_meta(exc: PageEvidenceUnavailable, page) -> _UnknownSnapshot:
+    """只取判读事实、不读 HTML；用于事件里的 final/first 状态。"""
+    url = exc.url if isinstance(exc.url, str) else _page_url(page)
+    return _UnknownSnapshot(None, exc.reason, url, exc.title, exc.ready_state)
+
+
+def _snapshot(page, exc: PageEvidenceUnavailable) -> _UnknownSnapshot:
+    """判读事实 + 当时那份 HTML。"""
+    meta = _snapshot_meta(exc, page)
+    return _UnknownSnapshot(_read_unknown_html(page), meta.reason, meta.url,
+                            meta.title, meta.ready_state)
+
+
+def _target_offer_id(target_url: str | None) -> str | None:
+    """从冻结的访问意图里解析本来要访问的商品编号（页面可能已重定向）。"""
+    if not target_url:
+        return None
+    try:
+        path = urlsplit(target_url).path
+    except Exception:  # noqa: BLE001
+        return None
+    found = _OFFER_PATH_RE.search(path)
+    return found.group(1) if found else None
+
+
+def _note_value(value: str, *, limit: int = 200) -> str:
+    """备注值里的分隔符折成中文逗号，避免破坏既有 `;`/`=` 读法。"""
+    text = str(value).replace(";", "，").replace("\r", " ").replace("\n", " ")
+    return text[:limit]
+
+
+def _append_state(parts: list[str], prefix: str, snapshot: _UnknownSnapshot) -> None:
+    parts.append(f"{prefix}reason={snapshot.reason or 'unknown'}")
+    if snapshot.url is None:
+        parts.append(f"{prefix}url_unreadable=1")
+    else:
+        parts.append(f"{prefix}url={_note_value(snapshot.url, limit=1000)}")
+    if snapshot.title is None:
+        parts.append(f"{prefix}title_unreadable=1")
+    else:
+        parts.append(f"{prefix}title={_note_value(snapshot.title)}")
+    if snapshot.ready_state is None:
+        parts.append(f"{prefix}ready_state_unreadable=1")
+    else:
+        parts.append(f"{prefix}ready_state={_note_value(snapshot.ready_state, limit=40)}")
+
+
+def _unknown_note(*, stage: str, kind: str, snapshot: _UnknownSnapshot,
+                  final: _UnknownSnapshot, first: _UnknownSnapshot | None,
+                  identity: str | None, card: str | None, target_url: str | None,
+                  html_len: int | None, archive: str | None) -> str:
+    """`page_unknown` 的备注：快照本身的状态 + 最终判读状态 + 第一次未知（如有）。"""
+    parts = [f"stage={stage}", f"snapshot={kind}"]
+    _append_state(parts, "", snapshot)
+    _append_state(parts, "final_", final)
+    if first is not None and kind == "final":
+        _append_state(parts, "first_", first)
+    if target_url:
+        parts.append(f"target_url={_note_value(target_url, limit=1000)}")
+    if identity:
+        parts.append(f"identity={_note_value(identity, limit=80)}")
+    else:
+        parts.append("identity_unknown=1")
+    if card:
+        parts.append(f"card={_note_value(card, limit=80)}")
+    if html_len is None:
+        parts.append("html_unreadable=1")
+    else:
+        parts.append(f"html_len={html_len}")
+    if archive:
+        parts.append(f"archive={archive}")
+    else:
+        parts.append("archive_unreadable=1")
+    return ";".join(parts)
+
+
+def _archive_unknown(*, cfg: Config, round_id: int | None, identity, emit, page,
+                     exc: PageEvidenceUnavailable, stage: str,
+                     target_url: str | None, first: _UnknownSnapshot | None = None,
+                     raw_identity=None) -> None:
+    """未知页存证：一份 HTML + 一条 `page_unknown`；任何失败都只记日志。
+
+    快照优先取窗口内第一次 `context-unknown`（现场是瞬时 404 页），没有才取最终判读。
+    页面随后跳到首页时，事件里的 `final_*` 仍如实记录，不假装快照就是最终态。
+    """
+    if round_id is None:
+        return
+    try:
+        key = identity() if identity is not None else None
+    except Exception:  # noqa: BLE001 - 身份读不成不阻断停轮
+        key = None
+    if not isinstance(key, str):
+        key = None
+    try:
+        raw_key = raw_identity() if raw_identity is not None else None
+    except Exception:  # noqa: BLE001
+        raw_key = None
+    if not isinstance(raw_key, str):
+        raw_key = None
+    target_id = _target_offer_id(target_url)
+    if key is not None and not key.isdigit() and target_id:
+        archive_id = target_id
+    else:
+        archive_id = key if key is not None else target_id
+    card = raw_key if raw_key is not None and raw_key.startswith("card-p") else None
+
+    final = _snapshot_meta(exc, page)
+    if first is not None and first.html is not None:
+        kind, snapshot = "first-unknown", first
+    else:
+        kind, snapshot = "final", _snapshot(page, exc)
+    html = snapshot.html
+
+    archive = None
+    if archive_id and html:
+        try:
+            archive = str(raw_pages.reference(
+                cfg, raw_pages.save_unknown_page(cfg, round_id, archive_id, html)))
+        except Exception:  # noqa: BLE001 - 写盘失败只记日志
+            log.debug("未知页存档失败，忽略", exc_info=True)
+
+    if emit is None:
+        return
+    try:
+        emit("page_unknown", phase="detail",
+             offer_id=archive_id if archive_id and archive_id.isdigit() else None,
+             note=_unknown_note(
+                 stage=stage, kind=kind, snapshot=snapshot, final=final,
+                 first=first if first is not snapshot else None,
+                 identity=archive_id, card=card, target_url=target_url,
+                 html_len=(len(html) if isinstance(html, str) else None),
+                 archive=archive))
+    except Exception:  # noqa: BLE001 - 事件失败只记日志
+        log.debug("未知页事件记录失败，忽略", exc_info=True)
+
+
+def _run_page_unknown(on_page_unknown, page, exc: PageEvidenceUnavailable, stage: str,
+                      *, first: _UnknownSnapshot | None = None) -> None:
+    """调用调用方给的未知页存档闭包；没给或抛错都不影响原异常上抛。"""
+    if on_page_unknown is None:
+        return
+    try:
+        on_page_unknown(page, exc, stage, first)
+    except Exception:  # noqa: BLE001
+        log.debug("未知页存档失败，忽略", exc_info=True)
+
+
 def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
                         deny_tracker: DenyTracker | None = None,
                         shop_key: str | None = None,
-                        on_intervention=None) -> bool:
+                        on_intervention=None,
+                        on_page_unknown=None) -> bool:
     """刚打开的详情页先判读一次；「还没渲染出来」时给一段就绪窗口等待重判。
 
     「还没渲染出来」不是「无法验证」：弹窗可能先落在空白页或空壳文档上，交接的同一瞬间
@@ -177,6 +372,14 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
     等待期间收到停止请求照旧穿透。窗口与详情页可读等待同一量级（`DETAIL_READY_TIMEOUT_SEC`）：
     先「可判读」后「可读」。
     """
+    remembered: _UnknownSnapshot | None = None
+
+    def remember(exc: PageEvidenceUnavailable) -> None:
+        """第一次 `context-unknown` 的 HTML 留在内存里（现场是瞬时 404，随后跳首页）。"""
+        nonlocal remembered
+        if remembered is None and exc.reason == PAGE_EVIDENCE_CONTEXT_UNKNOWN:
+            remembered = _snapshot(opened.page, exc)
+
     def judge() -> bool:
         return ready_detail_page(
             opened.page, cfg, emit=emit, deny_tracker=deny_tracker,
@@ -185,14 +388,15 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
 
     try:
         return judge()
-    except PageEvidenceUnavailable:
-        pass  # 还没渲染出来：进就绪窗口等它，不是判据的意见
+    except PageEvidenceUnavailable as exc:
+        remember(exc)  # 还没渲染出来：进就绪窗口等它，不是判据的意见
 
     def probe():
         try:
             # 包一层真值：False=页面可用 也是定论，不许被原语当成「还没等到」。
             return (True, judge())
-        except PageEvidenceUnavailable:
+        except PageEvidenceUnavailable as exc:
+            remember(exc)
             return None
 
     settled = waiting.until(probe, timeout_sec=DETAIL_READY_TIMEOUT_SEC,
@@ -200,7 +404,12 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
     if settled is None:
         log.warning("详情页等待就绪超时（%.0f 秒），仍未就绪，交原样判读定论",
                     DETAIL_READY_TIMEOUT_SEC)
-        return judge()
+        try:
+            return judge()
+        except PageEvidenceUnavailable as exc:
+            _run_page_unknown(on_page_unknown, opened.page, exc, "settle",
+                              first=remembered)
+            raise
     return settled[1]
 
 
@@ -226,10 +435,10 @@ def begin_detail_visit(
     取得之后，所以「点了没打开」与「取得时报错」都不占配额，而 guard 判出来的 deny 页、
     以及在 deny 页上越界抛出的那一次都算——配额量的是打到详情接口的请求。
 
-    `round_id` 与 `offer_id` 用来组「命中拦截/介入时留一份原始页」的闭包（ADR-0057）：本 seam
-    只把闭包塞进 `ReadyDetailVisit` 与两个 deny 出口，**判据层（guard）不认识磁盘**。`offer_id`
-    可以是字符串或返回字符串的无参函数——点击路径点开之后才拿得到编号，所以按值取而不是按
-    引用捕获；编号缺失（`None`）时这一路不留证，采集照常。
+    `round_id` 与 `offer_id` 用来组「命中拦截/介入/未知页时留一份原始页」的闭包（ADR-0057）：
+    本 seam 只把闭包塞进 `ReadyDetailVisit` 与 deny / 未知页出口，**判据层（guard）不认识磁盘**。
+    `offer_id` 可以是字符串或返回字符串的无参函数——点击路径点开之后才拿得到编号，所以按值取
+    而不是按引用捕获；编号缺失（`None`）时这一路不留证，采集照常。
     """
     if pacing is not None:
         pacing.before_detail_visit(shop_key=shop_key)
@@ -277,10 +486,23 @@ def begin_detail_visit(
         intervention_state["evidence"] = reference
         return reference
 
+    def unknown_identity() -> str | None:
+        """未知页的存档身份：真实编号优先；页面已重定向时从冻结的 target_url 取。"""
+        key = identity()
+        if key is not None and key.isdigit():
+            return key
+        return _target_offer_id(opened.target_url) or key
+
+    def archive_unknown(page, exc: PageEvidenceUnavailable, stage: str, first=None):
+        _archive_unknown(
+            cfg=cfg, round_id=round_id, identity=unknown_identity, raw_identity=identity,
+            emit=emit, page=page, exc=exc, stage=stage, target_url=opened.target_url,
+            first=first)
+
     try:
         denied = _settle_detail_page(
             opened, cfg, emit=emit, deny_tracker=deny_tracker, shop_key=shop_key,
-            on_intervention=archive_intervention)
+            on_intervention=archive_intervention, on_page_unknown=archive_unknown)
     except (ShopDenyExceeded, RoundDenyExceeded) as exc:
         _archive_threshold_deny(archive_deny, opened.page, exc)
         raise
@@ -294,6 +516,7 @@ def begin_detail_visit(
         _shop_key=shop_key, _target_url=opened.target_url,
         evidence=intervention_state["evidence"],
         _on_intervention=archive_intervention, _archive_deny=archive_deny,
+        _on_page_unknown=archive_unknown,
         _intervention_state=intervention_state,
     )
 

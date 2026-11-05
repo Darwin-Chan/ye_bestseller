@@ -673,5 +673,42 @@ class InterventionArchiveTests(unittest.TestCase):
         self.assertEqual(called, [])
 
 
+class PageEvidenceMetadataTests(unittest.TestCase):
+    """`PageEvidenceUnavailable` 带出判读那一刻的事实，消息文本与判据不变（未知页存证）。"""
+
+    PRODUCT = "https://detail.1688.com/offer/11.html"
+
+    def test_an_unknown_page_carries_the_judged_facts(self):
+        page = FakePage(self.PRODUCT, business=False, title="404-阿里巴巴",
+                        ready_state="complete", body="页面不存在")
+        with self.assertRaises(guard.PageEvidenceUnavailable) as raised:
+            guard.intervention_kind(page)
+
+        exc = raised.exception
+        self.assertEqual(str(exc), "页面上下文未知，不能确认业务页面可用")
+        self.assertEqual(exc.reason, guard.PAGE_EVIDENCE_CONTEXT_UNKNOWN)
+        self.assertEqual(exc.url, self.PRODUCT)
+        self.assertEqual(exc.title, "404-阿里巴巴")
+        self.assertEqual(exc.ready_state, "complete")
+
+    def test_a_not_loaded_page_carries_the_not_loaded_reason(self):
+        page = FakePage(self.PRODUCT, not_ready_reads=1)
+        with self.assertRaises(guard.PageEvidenceUnavailable) as raised:
+            guard.intervention_kind(page)
+
+        self.assertEqual(str(raised.exception), "页面尚未可靠加载，不能确认业务状态")
+        self.assertEqual(raised.exception.reason, guard.PAGE_EVIDENCE_NOT_LOADED)
+
+    def test_an_unreadable_page_carries_the_unreadable_reason(self):
+        page = SimpleNamespace(
+            url=self.PRODUCT,
+            evaluate=lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
+        with self.assertRaises(guard.PageEvidenceUnavailable) as raised:
+            guard.intervention_kind(page)
+
+        self.assertEqual(str(raised.exception), "页面证据读取失败，不能确认业务状态")
+        self.assertEqual(raised.exception.reason, guard.PAGE_EVIDENCE_UNREADABLE)
+
+
 if __name__ == "__main__":
     unittest.main()

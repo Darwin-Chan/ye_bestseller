@@ -72,3 +72,37 @@ deny 阶梯——一律不动。
   已有的 `url`/`criterion` 重复。
 - **一条判据**：今后凡是「判据层 / 纯函数层」要触碰外部世界（磁盘、进程、网络），先问一句——能不能
   把**动作**交回调用方、只把**事实**（页面 + 判据）传出去？能，就别让判定层认识磁盘。
+
+## 2026-11-05 修订：未知页存证（unknown-page-archive）
+
+2026-11-04 m2 A01 连续两轮因「页面上下文未知，不能确认业务页面可用」停轮；2026-11-05 m2 追证
+（`.scratch/inbox/页面未知-追证/`）确认致命页是 1688 的 404 兜底页
+`page.1688.com/shtml/static/wrongpage.html`（title「404-阿里巴巴」），约 2.5 秒后自动跳到 1688
+首页。停轮走的是 `guard.intervention_detail()` 的 `raise PageEvidenceUnavailable`：这条路径
+不刷新、不存档、不发事件，现场零存证。
+
+**决策：把「最终判不出页面」也纳入原始页面存档。**
+
+- **新增第四种命名**：`round_N/<identity>.unknown.html`。`identity` 优先真实商品编号；页面已
+  重定向到非商品页时，从 `OpenedDetail.target_url`（点开前冻结的访问意图）解析 `/offer/<id>.html`
+  或 `/item/<id>.html`；两者都没有才退回点击路径的 `card-p<page>-i<idx>`。同一轮同一身份再次
+  失败时加 `-2`、`-3`，不覆盖旧证据。既有三种命名一个字不改。
+- **触发点**：详情访问的两处最终失败点——初次就绪窗口用尽后的最后一次判读、`ReadyDetailVisit.observe()`
+  探针里的晚到判读。覆盖三种 `PageEvidenceUnavailable`（尚未可靠加载 / 证据读取失败 / 页面上下文未知）。
+- **时点**：每次失败只落一份 HTML；快照取窗口内**第一次 `context-unknown`**，没有才取最终判读。
+  现场 404 页只停留约 2.5 秒，若只在 10 秒窗口结束时存，存到的多半是随后跳转到的首页。
+  窗口内不逐次落盘；窗口内恢复成可用业务页则丢弃快照。
+- **事件**：新增 `page_unknown`（`kind=work`、`phase=detail`），备注带 `stage`、`snapshot`、
+  快照的 `reason/url/title/ready_state`、最终判读的 `final_*`、`target_url`、`identity`、
+  `card`、`html_len` 与 `archive`；读不成用 `*_unreadable=1` 显式标记。`collection_interrupted`
+  原样保留，不改它的 note。
+- **读取**：HTML 用有界读（`locator("html").evaluate("el => el.outerHTML", timeout=3000)`），
+  因为这条路径的页面可能已经卡死，`page.content()` 没有 timeout。
+- **失败语义**：读不到、页面已关闭、空 HTML、写盘失败、事件失败都只记日志；原
+  `PageEvidenceUnavailable` 原样上抛，停轮判定与控制流一字不改。
+- **仍不引入截图**：本次只存 HTML + 事件元数据；「肉眼看到什么」这一层仍缺，留待单独决定。
+- **判据层仍不认识磁盘**：`guard` 只在异常上多带 `reason`/`url`/`title`/`ready_state` 四个
+  只读事实，任何判据都不读它们；写盘与事件全在详情访问 seam 的调用方闭包里。
+
+**代价**：未知页失败路径多一次有界 HTML 读取与一次落盘；事件面多一条 `page_unknown`。正常轮询
+与正常业务页不增加任何读写。`listing.prepare()` 的榜单首屏同类 raise 不在本次范围，另票处理。

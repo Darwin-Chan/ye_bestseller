@@ -7,6 +7,7 @@
 - `<offer_id>.html`                —— 详情页失败 / deny（既有命名，补采路径一直用它）
 - `<offer_id>.<vtype>.html`        —— 有商品身份的拦截 / 介入（滑块 / 登录墙 / 身份验证）
 - `intervention_<safe_shop>.<vtype>.html` —— 榜单首屏命中（没有商品，只有店铺）
+- `<identity>.unknown.html`        —— 详情页最终判不出页面（未知页存证；同身份重撞加 `-2`）
 
 **目录怎么拼、文件名怎么起只有这一处**：别的模块不再各自 `mkdir` 或拼字符串，改一处即可
 （此前 `detail.save_raw_page` 与 `listing.save_raw_listing_page` 各写了一份，见 ADR-0057）。
@@ -47,6 +48,18 @@ def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", text)
 
 
+def _unique_path(path: Path) -> Path:
+    """同一轮重复命中同一身份时保留每份证据，不覆盖先前文件。"""
+    if not path.exists():
+        return path
+    index = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
 def _write(path: Path, html: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(html, encoding="utf-8")
@@ -79,6 +92,16 @@ def save_intervention_page(cfg: Config, round_id: int, offer_id: str, vtype: str
     不让「同一个商品先撞滑块、后吃 deny」的两份证据撞同一个文件名互相覆盖（ADR-0057）。
     """
     return _write(_round_dir(cfg, round_id) / f"{offer_id}.{vtype}.html", html)
+
+
+def save_unknown_page(cfg: Config, round_id: int, identity: str, html: str) -> Path:
+    """详情页最终判不出页面的存档：`round_N/<identity>.unknown.html`。
+
+    `identity` 优先是真实商品编号；页面已重定向到非商品页时由调用方从冻结的 target_url
+    解析。同一身份在同一轮再次失败（续跑/重访）时加 `-2`、`-3`，不覆盖上一份证据。
+    """
+    path = _unique_path(_round_dir(cfg, round_id) / f"{_safe(identity)}.unknown.html")
+    return _write(path, html)
 
 
 def save_listing_intervention_page(cfg: Config, round_id: int, shop_key: str, vtype: str,

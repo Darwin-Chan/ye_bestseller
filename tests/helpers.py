@@ -277,17 +277,29 @@ class FakePage:
     `not_ready_reads` 是「刚打开、还没渲染出可靠文档」的判读次数（本机试采第一张卡即暂停的
     回归形状，票 01）：每被读一次 `evaluate` 证据就数一次（判读窗口的探针、observe、
     解除确认等所有判读消费者共用这一个计数），数完即就绪。
+
+    `business` / `unknown_reads` / `states` 是「页面已加载但不是业务页」的几种脚本：
+    `business=False` 一直未知；`unknown_reads=N` 先未知 N 次再回到 `business`；
+    `states` 按次给出完整状态（url/body/html/title/ready_state/business/loaded），
+    用于模拟现场「404 页 → 首页」这种窗口内跳转。
     """
 
     def __init__(self, url: str, *, body: str = "", captcha: bool = False,
                  html: str = "<html></html>", body_after_reload: str | None = None,
-                 not_ready_reads: int = 0):
+                 not_ready_reads: int = 0, business: bool = True,
+                 unknown_reads: int = 0, title: str = "",
+                 ready_state: str = "complete", states=None):
         self.url = url
         self.body = body or "正常商品详情"
         self.captcha = captcha
         self.html = html
         self._body_after_reload = body_after_reload
         self.not_ready_reads = not_ready_reads
+        self.business = business
+        self.unknown_reads = unknown_reads
+        self.title = title
+        self.ready_state = ready_state
+        self._states = list(states or [])
         self.reloads = 0
 
     def become_wall(self, body: str) -> None:
@@ -310,13 +322,36 @@ class FakePage:
     def evaluate(self, expression):
         # Explicit readable/business DOM seam for legacy unit tests. Unknown and
         # identity contexts are covered by real offline DOM in ticket 02 tests.
+        if self._states:
+            state = self._states.pop(0)
+            self.url = state.get("url", self.url)
+            self.body = state.get("body", self.body)
+            self.business = state.get("business", self.business)
+            self.title = state.get("title", self.title)
+            self.ready_state = state.get("ready_state", self.ready_state)
+            self.html = state.get("html", self.html)
+            return {"loaded": state.get("loaded", True),
+                    "identity": state.get("identity", False),
+                    "business": self.business,
+                    "title": self.title,
+                    "ready_state": self.ready_state}
         if self.not_ready_reads > 0:
             self.not_ready_reads -= 1
-            return {"loaded": False, "identity": False, "business": False}
-        return {"loaded": True, "identity": False, "business": True}
+            return {"loaded": False, "identity": False, "business": False,
+                    "title": self.title, "ready_state": "loading"}
+        if self.unknown_reads > 0:
+            self.unknown_reads -= 1
+            return {"loaded": True, "identity": False, "business": False,
+                    "title": self.title, "ready_state": self.ready_state}
+        return {"loaded": True, "identity": False, "business": self.business,
+                "title": self.title, "ready_state": self.ready_state}
 
     def locator(self, selector: str):
-        return _BodyLocator(self) if selector == "body" else _CaptchaLocator(self)
+        if selector == "body":
+            return _BodyLocator(self)
+        if selector == "html":
+            return _HtmlLocator(self)
+        return _CaptchaLocator(self)
 
 
 class _BodyLocator:
@@ -325,6 +360,16 @@ class _BodyLocator:
 
     def inner_text(self, timeout=None) -> str:
         return self._page.body
+
+
+class _HtmlLocator:
+    """`page.locator("html").evaluate("el => el.outerHTML")` 的替身。"""
+
+    def __init__(self, page: "FakePage"):
+        self._page = page
+
+    def evaluate(self, expression, arg=None, *, timeout=None) -> str:
+        return self._page.html
 
 
 class _CaptchaLocator:
