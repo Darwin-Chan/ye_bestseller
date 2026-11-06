@@ -6,7 +6,9 @@ import io
 import json
 import mimetypes
 import secrets
+import sqlite3
 import sys
+from contextlib import closing
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,22 +17,49 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.sku_annotation_tool import (empty_progress, fingerprint, validate_baseline,
-                                       validate_progress)
+                                       validate_progress, migrate_progress)
 from bestseller_monitor.sku_grouping import identity
 
 INPUT = ROOT / '.scratch/tool-output/sku-step3-input-20261030/manifest.json'
 OUTPUTS = (ROOT / '.scratch/tool-output').resolve()
 WEB = ROOT / 'tools/sku_annotation_ui'
+PRICE_DB = Path('F:/AI/bestseller_runtime/data/bestseller.db')
 
 
 def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+def observation_prices(manifest, db_path):
+    """Read prices only from the exact observation referenced by each member."""
+    prices = {}
+    try:
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            for group in manifest['sets']:
+                for member in group['members']:
+                    provenance = member.get('provenance', {})
+                    batch_id = provenance.get('local_batch_id')
+                    if batch_id is None:
+                        continue
+                    batch = conn.execute('SELECT shop_key, offer_id, observed_at, source_machine_id, source_id, skus_json '
+                                         'FROM sku_observation_batches WHERE id = ?', (batch_id,)).fetchone()
+                    expected = (member.get('shop_key'), member.get('offer_id'), member.get('observed_at'),
+                                provenance.get('source_machine_id'), provenance.get('source_id'))
+                    if not batch or tuple(batch[:5]) != expected:
+                        continue
+                    skus = [sku for sku in json.loads(batch[5]) if str(sku.get('sku_id')) == str(member['sku_id'])]
+                    if len(skus) == 1 and isinstance(skus[0].get('sku_price'), (int, float)) and not isinstance(skus[0]['sku_price'], bool):
+                        prices[identity(member)] = skus[0]['sku_price']
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        return {}
+    return prices
+
+
 class App:
     def __init__(self, manifest_path=INPUT):
         self.path = Path(manifest_path).resolve()
         self.manifest = read_json(self.path)
+        self.prices = observation_prices(self.manifest, PRICE_DB)
         self.token = secrets.token_urlsafe(32)
         self.baseline = None
         self.baseline_id = None
@@ -68,6 +97,9 @@ def workbook_bytes(app, progress, final):
         'annotation_boundaries': ['set_id', 'stratum', 'candidate_source', 'left_member_key', 'right_member_key', 'program_task_state', 'program_task_completed', 'program_same', 'program_confidence', 'program_reason', 'reference_relation', 'reference_note', 'annotator', 'annotated_at'],
         'annotation_audit': ['set_id', 'stratum', 'candidate_source', 'candidate_is_truth', 'program_context_displayed', 'candidate_source_displayed', 'merchant_code_displayed', 'current_program_group_displayed', 'program_complete', 'program_unfinished_relation_count', 'program_unfinished_reason', 'complete_group_confirmation', 'undetermined_count', 'annotator', 'annotated_at', 'export_status', 'baseline_fingerprint'],
     }
+    if progress.get('schema') == 2:
+        columns['annotation_cross_boundaries'] = ['left_set_id', 'left_member_key', 'right_set_id', 'right_member_key', 'reference_relation', 'reference_note', 'annotator', 'annotated_at']
+        columns['annotation_group_audit'] = ['reference_group_id', 'member_keys', 'annotator', 'annotated_at', 'program_context_displayed', 'candidate_source_displayed', 'merchant_code_displayed', 'current_program_group_displayed']
     for name, headers in columns.items():
         sheet = book.create_sheet(name)
         sheet.append(headers)
@@ -95,12 +127,13 @@ def workbook_bytes(app, progress, final):
         common = {'set_id': sid, 'stratum': candidate['stratum'], 'candidate_source': candidate['candidate_source']}
         for row in state['members']:
             key, member, group = row['identity'], members[row['identity']], groups[row['identity']]
+            confirmation = progress.get('confirmations', {}).get(row['group_id'], {})
             append('annotation_members', {**common, **{k: member[k] for k in ('shop_key', 'offer_id', 'sku_id')},
                 'member_key': key, 'candidate_is_truth': 'no', 'program_group_id': group['id'],
                 'program_grouping_basis': member.get('grouping_basis', ''), 'program_matching_state': member.get('matching_state', ''),
                 'program_context_status': 'available' if result['complete'] else 'unfinished',
                 'reference_group_id': row['group_id'], 'reference_status': '' if row['status'] == 'pending' else row['status'], 'reference_note': row['reason'],
-                'annotator': state['annotator'], 'annotated_at': state['annotated_at'], 'evidence_version': row['evidence_version']})
+                'annotator': confirmation.get('annotator', row.get('annotator', state['annotator'])), 'annotated_at': confirmation.get('annotated_at', row.get('annotated_at', state['annotated_at'])), 'evidence_version': row['evidence_version']})
         boundaries = {tuple(sorted((b['left'], b['right']))): b for b in state['boundaries']}
         task_pairs = set()
         for task in result['snapshot'].get('model_tasks', {}).values():
@@ -117,21 +150,43 @@ def workbook_bytes(app, progress, final):
                 'program_confidence': judgment.get('confidence') if task.get('completed') else None,
                 'program_reason': judgment.get('reason') or task.get('reason'),
                 'reference_relation': boundary.get('relation'), 'reference_note': boundary.get('reason'),
-                'annotator': state['annotator'] if boundary else '', 'annotated_at': state['annotated_at'] if boundary else ''})
+                'annotator': boundary.get('annotator', state['annotator']) if boundary else '', 'annotated_at': boundary.get('annotated_at', state['annotated_at']) if boundary else ''})
         for pair in boundaries.keys() - task_pairs:
             boundary = boundaries[pair]
             append('annotation_boundaries', {**common, 'left_member_key': pair[0], 'right_member_key': pair[1],
                 'reference_relation': boundary['relation'], 'reference_note': boundary['reason'],
-                'annotator': state['annotator'], 'annotated_at': state['annotated_at']})
+                'annotator': boundary.get('annotator', state['annotator']), 'annotated_at': boundary.get('annotated_at', state['annotated_at'])})
         audit = state['display_audit']
+        set_confirmations = [progress.get('confirmations', {}).get(row['group_id']) if row['status'] == 'grouped'
+                             else row if row['status'] == 'undetermined' else None for row in state['members']]
+        set_done = all(c and c.get('annotator') and c.get('annotated_at') and c.get('display_audit') == {
+            'program': True, 'candidate_source': True, 'merchant_code': True, 'program_group': True}
+            for c in set_confirmations)
+        if progress.get('schema') == 2:
+            audit = {key: bool(set_done and all(c and c.get('display_audit', {}).get(key) is True for c in set_confirmations)) for key in ('program', 'candidate_source', 'merchant_code', 'program_group')}
         append('annotation_audit', {**common, 'candidate_is_truth': 'no', 'program_context_displayed': audit.get('program', False),
             'candidate_source_displayed': audit.get('candidate_source', False), 'merchant_code_displayed': audit.get('merchant_code', False),
             'current_program_group_displayed': audit.get('program_group', False), 'program_complete': result['complete'],
             'program_unfinished_relation_count': len(result['reasons']), 'program_unfinished_reason': json.dumps(result['reasons'], ensure_ascii=False),
-            'complete_group_confirmation': state['confirmed'], 'undetermined_count': sum(r['status'] == 'undetermined' for r in state['members']),
-            'annotator': state['annotator'], 'annotated_at': state['annotated_at'],
+            'complete_group_confirmation': set_done if progress.get('schema') == 2 else state['confirmed'], 'undetermined_count': sum(r['status'] == 'undetermined' for r in state['members']),
+            'annotator': '' if progress.get('schema') == 2 else state['annotator'], 'annotated_at': '' if progress.get('schema') == 2 else state['annotated_at'],
             'export_status': '最终人工参照' if final else '草稿复核，非最终人工参照', 'baseline_fingerprint': app.baseline_id})
     out = io.BytesIO()
+    if progress.get('schema') == 2:
+        member_sets = {row['identity']: state['id'] for state in progress['sets'] for row in state['members']}
+        for boundary in progress['cross_boundaries']:
+            append('annotation_cross_boundaries', {'left_set_id': member_sets[boundary['left']],
+                'left_member_key': boundary['left'], 'right_set_id': member_sets[boundary['right']],
+                'right_member_key': boundary['right'], 'reference_relation': boundary['relation'],
+                'reference_note': boundary['reason'], 'annotator': boundary.get('annotator', ''),
+                'annotated_at': boundary.get('annotated_at', '')})
+        for group, confirmation in progress['confirmations'].items():
+            audit = confirmation['display_audit']
+            append('annotation_group_audit', {'reference_group_id': group,
+                'member_keys': json.dumps(confirmation['members'], ensure_ascii=False),
+                'annotator': confirmation['annotator'], 'annotated_at': confirmation['annotated_at'],
+                'program_context_displayed': audit['program'], 'candidate_source_displayed': audit['candidate_source'],
+                'merchant_code_displayed': audit['merchant_code'], 'current_program_group_displayed': audit['program_group']})
     book.save(out)
     return out.getvalue()
 
@@ -175,6 +230,9 @@ def make_handler(app):
                 elif path == '/api/manifest':
                     self.authorized()
                     self.send(200, json.dumps(app.manifest, ensure_ascii=False).encode())
+                elif path == '/api/prices':
+                    self.authorized()
+                    self.send(200, json.dumps(app.prices, ensure_ascii=False).encode())
                 elif path.startswith('/asset/'):
                     self.authorized()
                     raw = app.asset_paths[path.removeprefix('/asset/')].read_bytes()
@@ -208,6 +266,11 @@ def make_handler(app):
                     else:
                         data = workbook_bytes(app, payload['progress'], payload.get('final') is True)
                         self.send(200, data, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                elif path == '/api/migrate':
+                    if app.baseline is None:
+                        raise ValueError('程序模型结果尚未导入')
+                    data = migrate_progress(app.manifest, app.baseline_id, payload['progress'])
+                    self.send(200, json.dumps(data, ensure_ascii=False).encode())
                 else:
                     self.send(404, b'not found', 'text/plain')
             except (ValueError, KeyError, TypeError, OSError) as exc:

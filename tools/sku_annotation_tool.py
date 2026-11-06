@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import json
 from collections import Counter
 from hashlib import sha256
@@ -163,6 +164,8 @@ def empty_progress(manifest, baseline_id):
 
 def validate_progress(manifest, baseline_id, progress, *, require_final=False):
     """Reject drift and inconsistent decisions before restoring or exporting."""
+    if isinstance(progress, dict) and progress.get('schema') == 2:
+        return validate_group_progress(manifest, baseline_id, progress, require_final=require_final)
     if not isinstance(progress, dict) or any((
         progress.get('schema') != 1,
         progress.get('manifest_fingerprint') != fingerprint(manifest),
@@ -227,8 +230,117 @@ def validate_progress(manifest, baseline_id, progress, *, require_final=False):
                 if boundary and (boundary['relation'] == 'same') != same:
                     raise ValueError('人工边界与分组不一致：' + set_id)
                 code_a, code_b = source[left].get('merchant_code'), source[right].get('merchant_code')
-                if code_a and code_b and ((code_a == code_b) != same) and not boundary:
-                    raise ValueError('同码拆分或异码合并须记录依据：' + set_id)
+                if code_a and code_b and code_a == code_b and not same and not boundary:
+                    raise ValueError('同码拆分须记录依据：' + set_id)
         elif require_final:
             raise ValueError('全部候选集确认后才能导出最终参照')
+    return progress
+
+
+def migrate_progress(manifest, baseline_id, progress):
+    """Preserve the original per-set meaning of legacy human group IDs."""
+    validate_progress(manifest, baseline_id, progress)
+    if progress['schema'] == 2:
+        return progress
+    result = copy.deepcopy(progress)
+    result['schema'] = 2
+    result['confirmations'] = {}
+    result['cross_boundaries'] = []
+    result['legacy_confirmations'] = []
+    for state in result['sets']:
+        if state['confirmed']:
+            result['legacy_confirmations'].append({k: copy.deepcopy(state[k]) for k in
+                ('id', 'annotator', 'annotated_at', 'display_audit')})
+        for row in state['members']:
+            if row['status'] == 'grouped':
+                row['group_id'] = json.dumps(['legacy', state['id'], row['group_id']], ensure_ascii=False)
+        state['confirmed'] = False
+    return result
+
+
+def validate_group_progress(manifest, baseline_id, progress, *, require_final=False):
+    """Validate global human groups without inferring cross-set program judgments."""
+    if (not isinstance(progress.get('sets'), list) or
+            any(not isinstance(state, dict) or state.get('confirmed') is not False
+                for state in progress['sets'])):
+        raise ValueError('新版进度不能使用候选集确认状态')
+    legacy = copy.deepcopy(progress)
+    legacy['schema'] = 1
+    for state in legacy.get('sets', []):
+        state['confirmed'] = False
+    validate_progress(manifest, baseline_id, legacy)
+    source, rows, sets = {}, {}, {}
+    for candidate, state in zip(manifest['sets'], [next(s for s in progress['sets'] if s['id'] == c['id']) for c in manifest['sets']]):
+        for member in candidate['members']:
+            key = identity(member)
+            if key in source:
+                raise ValueError('样本跨候选集成员身份重复')
+            source[key], sets[key] = member, candidate['id']
+        rows.update({row['identity']: row for row in state['members']})
+    confirmations = progress.get('confirmations')
+    if not isinstance(confirmations, dict):
+        raise ValueError('人工组确认记录无效')
+    audit = {'program': True, 'candidate_source': True, 'merchant_code': True, 'program_group': True}
+    for group, confirmation in confirmations.items():
+        actual = sorted(key for key, row in rows.items() if row['status'] == 'grouped' and row['group_id'] == group)
+        if (not isinstance(group, str) or not group or not isinstance(confirmation, dict) or not actual or
+                confirmation.get('members') != actual or
+                not isinstance(confirmation.get('annotator'), str) or not confirmation['annotator'].strip() or
+                not isinstance(confirmation.get('annotated_at'), str) or not confirmation['annotated_at'].strip() or
+                confirmation.get('display_audit') != audit):
+            raise ValueError('人工组确认与成员不一致')
+    boundaries = {}
+    all_boundaries = [(b, state['id']) for state in progress['sets'] for b in state['boundaries']]
+    cross = progress.get('cross_boundaries')
+    if not isinstance(cross, list):
+        raise ValueError('跨候选集边界无效')
+    all_boundaries += [(b, None) for b in cross]
+    for boundary, expected_set in all_boundaries:
+        if not isinstance(boundary, dict):
+            raise ValueError('人工边界无效')
+        left, right = boundary.get('left'), boundary.get('right')
+        if (left not in source or right not in source or left == right or
+                boundary.get('relation') not in ('same', 'different') or
+                not isinstance(boundary.get('reason'), str) or not boundary['reason'].strip() or
+                (expected_set is None and sets[left] == sets[right]) or
+                (expected_set is not None and (sets[left] != expected_set or sets[right] != expected_set))):
+            raise ValueError('人工边界无效')
+        pair = tuple(sorted((left, right)))
+        if pair in boundaries:
+            raise ValueError('人工边界重复')
+        boundaries[pair] = boundary
+    for group, confirmation in confirmations.items():
+        member_keys = set(confirmation['members'])
+        relevant = [boundary for boundary, _ in all_boundaries
+                    if boundary['left'] in member_keys or boundary['right'] in member_keys]
+        if confirmation.get('boundary_snapshot') != relevant:
+            raise ValueError('人工组确认后的边界依据已变更，请重新确认')
+        if any(not isinstance(b.get('annotator'), str) or not b['annotator'].strip() or
+               not isinstance(b.get('annotated_at'), str) or not b['annotated_at'].strip()
+               for b in relevant):
+            raise ValueError('确认组相关边界须记录标注人和时间')
+    for left, right in combinations(sorted(source), 2):
+        a, b = rows[left], rows[right]
+        if a['status'] != 'grouped' or b['status'] != 'grouped':
+            continue
+        both_confirmed = a['group_id'] in confirmations and b['group_id'] in confirmations
+        if not both_confirmed:
+            continue
+        same = a['group_id'] == b['group_id']
+        boundary = boundaries.get((left, right))
+        if boundary and (boundary['relation'] == 'same') != same:
+            raise ValueError('人工边界与分组不一致')
+        code_a = (source[left].get('merchant_code') or '').strip().upper()
+        code_b = (source[right].get('merchant_code') or '').strip().upper()
+        if code_a and code_b and code_a == code_b and not same and not boundary:
+            raise ValueError('同码拆分须记录依据：' + left + ' / ' + right)
+    if require_final:
+        for row in rows.values():
+            if row['status'] == 'pending' or (row['status'] == 'grouped' and row['group_id'] not in confirmations):
+                raise ValueError('全部人工组确认且未判断项处理后才能导出最终参照')
+            if row['status'] == 'undetermined' and (
+                    not isinstance(row.get('annotator'), str) or not row['annotator'].strip() or
+                    not isinstance(row.get('annotated_at'), str) or not row['annotated_at'].strip() or
+                    row.get('display_audit') != audit):
+                raise ValueError('未判断项须记录标注人和时间')
     return progress

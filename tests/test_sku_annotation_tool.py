@@ -2,14 +2,40 @@
 import copy
 import json
 import io
+import sqlite3
+import tempfile
+from contextlib import closing
 import unittest
 from pathlib import Path
 
 from tools import sku_annotation_tool as tool
 from tools.sku_baseline_io import load_input, snapshot_for
-from tools.sku_annotation_server import App, workbook_bytes
+from tools.sku_annotation_server import App, observation_prices, workbook_bytes
 from bestseller_monitor.sku_grouping import identity
 from openpyxl import load_workbook
+
+
+class ObservationPriceTests(unittest.TestCase):
+    def test_price_requires_matching_observation_and_unique_sku(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'observations.db'
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute('CREATE TABLE sku_observation_batches (id INTEGER, shop_key TEXT, offer_id TEXT, '
+                             'observed_at TEXT, source_machine_id TEXT, source_id INTEGER, skus_json TEXT)')
+                conn.execute('INSERT INTO sku_observation_batches VALUES (?, ?, ?, ?, ?, ?, ?)',
+                             (1, 'shop', 'offer', 'time', 'machine', 3,
+                              json.dumps([{'sku_id': 'a', 'sku_price': 0}, {'sku_id': 'b', 'sku_price': 12.5}])))
+                conn.commit()
+            member = {'shop_key': 'shop', 'offer_id': 'offer', 'sku_id': 'a', 'observed_at': 'time',
+                      'provenance': {'local_batch_id': 1, 'source_machine_id': 'machine', 'source_id': 3}}
+            manifest = {'sets': [{'members': [member]}]}
+            self.assertEqual(observation_prices(manifest, path), {identity(member): 0})
+            member['provenance']['source_id'] = 4
+            self.assertEqual(observation_prices(manifest, path), {})
+            member['provenance']['source_id'] = 3
+            member['sku_id'] = 'missing'
+            self.assertEqual(observation_prices(manifest, path), {})
+            self.assertEqual(observation_prices(manifest, path.with_name('missing.db')), {})
 
 
 class BaselineImportTests(unittest.TestCase):
@@ -101,6 +127,37 @@ class BaselineImportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             workbook_bytes(app, progress, True)
 
+    def test_group_excel_has_separate_audit_sheets(self):
+        app = type('TestApp', (), {'manifest': self.manifest, 'baseline': self.validate(),
+                                    'baseline_id': 'test'})()
+        progress = tool.migrate_progress(self.manifest, 'test', tool.empty_progress(self.manifest, 'test'))
+        book = load_workbook(io.BytesIO(workbook_bytes(app, progress, False)))
+        self.assertIn('annotation_cross_boundaries', book.sheetnames)
+        self.assertIn('annotation_group_audit', book.sheetnames)
+
+    def test_final_group_excel_records_group_and_undetermined_audit(self):
+        app = type('TestApp', (), {'manifest': self.manifest, 'baseline': self.validate(),
+                                    'baseline_id': 'test'})()
+        progress = tool.migrate_progress(self.manifest, 'test', tool.empty_progress(self.manifest, 'test'))
+        rows = progress['sets'][0]['members']
+        audit = {'program': True, 'candidate_source': True, 'merchant_code': True, 'program_group': True}
+        rows[0].update(status='grouped', group_id='human-1')
+        rows[1].update(status='undetermined', reason='insufficient', annotator='tester',
+                       annotated_at='2026-10-31', display_audit=audit)
+        progress['confirmations']['human-1'] = {'members': [rows[0]['identity']], 'annotator': 'tester',
+            'annotated_at': '2026-10-31', 'display_audit': audit, 'boundary_snapshot': []}
+        book = load_workbook(io.BytesIO(workbook_bytes(app, progress, True)))
+        sheet = book['annotation_group_audit']
+        values = dict(zip([c.value for c in sheet[1]], [c.value for c in sheet[2]]))
+        self.assertEqual(values['reference_group_id'], 'human-1')
+        self.assertEqual(values['annotator'], 'tester')
+        sheet = book['annotation_audit']
+        values = dict(zip([c.value for c in sheet[1]], [c.value for c in sheet[2]]))
+        self.assertEqual(values['complete_group_confirmation'], 'True')
+        del rows[1]['display_audit']
+        with self.assertRaisesRegex(ValueError, '未判断项'):
+            workbook_bytes(app, progress, True)
+
     def test_rejects_missing_or_tampered_frozen_image(self):
         for data in (None, 'data:image/png;base64,YWJj', 'data:text/html;base64,YWJj'):
             with self.subTest(data=data):
@@ -184,12 +241,104 @@ class ProgressTests(unittest.TestCase):
                                         'relation': relation, 'reason': '人工核对'})
         self.check(require_final=True)
 
+    def test_legacy_confirm_allows_different_codes_in_same_group_without_boundary(self):
+        state = self.progress['sets'][0]
+        state.update(confirmed=True, annotator='业务', annotated_at='2026-10-31',
+                     display_audit={'program': True, 'candidate_source': True,
+                                    'merchant_code': True, 'program_group': True})
+        for row in state['members']:
+            row.update(status='grouped', group_id='1')
+        self.check(require_final=True)
+
+    def test_cross_set_different_codes_same_group_needs_no_boundary(self):
+        other = copy.deepcopy(self.manifest['sets'][0])
+        other['id'] = 's2'
+        for member in other['members']:
+            member['shop_key'] = 'other'
+        self.manifest['sets'].append(other)
+        progress = tool.migrate_progress(self.manifest, 'baseline', tool.empty_progress(self.manifest, 'baseline'))
+        a, b = progress['sets'][0]['members'][0], progress['sets'][1]['members'][2]
+        for row in (a, b):
+            row.update(status='grouped', group_id='a')
+        progress['confirmations']['a'] = {'members': sorted([a['identity'], b['identity']]),
+            'annotator': '业务', 'annotated_at': '2026-10-31', 'boundary_snapshot': [],
+            'display_audit': {'program': True, 'candidate_source': True,
+                              'merchant_code': True, 'program_group': True}}
+        tool.validate_progress(self.manifest, 'baseline', progress)
+
     def test_undetermined_requires_reason_and_no_group(self):
         row = self.progress['sets'][0]['members'][0]
         row['status'] = 'undetermined'
         with self.assertRaises(ValueError): self.check()
         row['reason'] = '证据不足'
         self.check()
+
+    def test_legacy_groups_are_namespaced_per_set(self):
+        other = copy.deepcopy(self.manifest['sets'][0])
+        other['id'] = 's2'
+        for member in other['members']:
+            member['shop_key'] = 'other'
+        self.manifest['sets'].append(other)
+        progress = tool.empty_progress(self.manifest, 'baseline')
+        for state in progress['sets']:
+            state['members'][0].update(status='grouped', group_id='1')
+        migrated = tool.migrate_progress(self.manifest, 'baseline', progress)
+        self.assertNotEqual(migrated['sets'][0]['members'][0]['group_id'],
+                            migrated['sets'][1]['members'][0]['group_id'])
+        tool.validate_progress(self.manifest, 'baseline', migrated)
+
+    def test_cross_set_code_split_requires_boundary(self):
+        other = copy.deepcopy(self.manifest['sets'][0])
+        other['id'] = 's2'
+        for member in other['members']:
+            member['shop_key'] = 'other'
+        self.manifest['sets'].append(other)
+        progress = tool.migrate_progress(self.manifest, 'baseline', tool.empty_progress(self.manifest, 'baseline'))
+        a, b = (state['members'][0] for state in progress['sets'])
+        a.update(status='grouped', group_id='a')
+        b.update(status='grouped', group_id='b')
+        audit = {'program': True, 'candidate_source': True, 'merchant_code': True, 'program_group': True}
+        for group, row in (('a', a), ('b', b)):
+            progress['confirmations'][group] = {'members': [row['identity']], 'annotator': '业务',
+                'annotated_at': '2026-10-31', 'display_audit': audit, 'boundary_snapshot': []}
+        with self.assertRaisesRegex(ValueError, '依据'):
+            tool.validate_progress(self.manifest, 'baseline', progress)
+        progress['cross_boundaries'].append({'left': a['identity'], 'right': b['identity'],
+                                             'relation': 'different', 'reason': '人工核对',
+                                             'annotator': '业务', 'annotated_at': '2026-10-31'})
+        for confirmation in progress['confirmations'].values():
+            confirmation['boundary_snapshot'] = copy.deepcopy(progress['cross_boundaries'])
+        tool.validate_progress(self.manifest, 'baseline', progress)
+        progress['cross_boundaries'][0]['reason'] = '修改过的依据'
+        with self.assertRaisesRegex(ValueError, '边界依据已变更'):
+            tool.validate_progress(self.manifest, 'baseline', progress)
+
+    def test_group_progress_rejects_legacy_confirmation_and_non_text_audit(self):
+        progress = tool.migrate_progress(self.manifest, 'baseline', self.progress)
+        progress['sets'][0]['confirmed'] = True
+        with self.assertRaisesRegex(ValueError, '候选集确认状态'):
+            tool.validate_progress(self.manifest, 'baseline', progress)
+        progress['sets'][0]['confirmed'] = False
+        row = progress['sets'][0]['members'][0]
+        row.update(status='grouped', group_id='a')
+        progress['confirmations']['a'] = {
+            'members': [row['identity']], 'annotator': 1, 'annotated_at': '2026-10-31',
+            'display_audit': {'program': True, 'candidate_source': True,
+                              'merchant_code': True, 'program_group': True}}
+        with self.assertRaisesRegex(ValueError, '确认与成员'):
+            tool.validate_progress(self.manifest, 'baseline', progress)
+
+    def test_group_confirmation_rejects_changed_members(self):
+        progress = tool.migrate_progress(self.manifest, 'baseline', self.progress)
+        rows = progress['sets'][0]['members']
+        rows[0].update(status='grouped', group_id='a')
+        progress['confirmations']['a'] = {
+            'members': [rows[0]['identity']], 'annotator': '业务', 'annotated_at': '2026-10-31',
+            'display_audit': {'program': True, 'candidate_source': True,
+                              'merchant_code': True, 'program_group': True}}
+        rows[1].update(status='grouped', group_id='a')
+        with self.assertRaisesRegex(ValueError, '确认与成员'):
+            tool.validate_progress(self.manifest, 'baseline', progress)
 
 
 if __name__ == '__main__':
