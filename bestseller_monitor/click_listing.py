@@ -206,6 +206,9 @@ class ShopWalk:
                 card.close()
                 # 商品编号尚未可靠取得，点击路径没有商品可记；保留原异常。
                 raise visit.error
+            if isinstance(visit, detail_visit.UnavailableVisit):
+                # 详情页不可用：属卡片级失败，继续下一张；商品身份取冻结的 target_url。
+                return self._ingest(card, list_title, visit)
 
             deny_evidence = visit.evidence if isinstance(visit, detail_visit.DeniedVisit) else None
             denied = isinstance(visit, detail_visit.DeniedVisit)
@@ -248,11 +251,27 @@ class ShopWalk:
         return None
 
     def _ingest(self, card, list_title: str,
-                visit: detail_visit.ReadyDetailVisit, *, retry: bool = False) -> str | None | detail_visit.DeniedVisit:
-        """一张卡的详情观测：认领商品、按结果记事件、把卡片关掉。"""
-        offer_id = card.offer_id
+                visit: detail_visit.ReadyDetailVisit | detail_visit.UnavailableVisit,
+                *, retry: bool = False) -> str | None | detail_visit.DeniedVisit:
+        """一张卡的详情观测：认领商品、按结果记事件、把卡片关掉。
+
+        404/wrongpage 时页面已被重定向，`card.url` 不再是商品页；商品身份与产品地址
+        取冻结的 `target_url`（`UnavailableVisit` 已经带着它）。
+        """
+        if isinstance(visit, detail_visit.UnavailableVisit):
+            offer_id = visit.offer_id or card.offer_id
+            product_url = visit.target_url or card.url
+            no_offer_why = visit.criterion
+        else:
+            offer_id = card.offer_id
+            product_url = card.url
+            no_offer_why = None
         if offer_id is None:
-            self.record(click_events.no_offer(card.card_ref))
+            self.record(click_events.no_offer(card.card_ref, why=no_offer_why))
+            if no_offer_why is not None:
+                # 404 路径的弹窗确实打开过，按规格补一条 popup_close；既有的「不是商品页」
+                # 路径一直不发 popup_open/popup_close，保持原样。
+                self.emit("popup_close")
             card.close()
             return None
         self.emit("popup_open", offer_id=offer_id)
@@ -260,16 +279,20 @@ class ShopWalk:
         if first_time:
             self.seen.add(offer_id)
             remember_discovery(self.db, self.round_id, self.shop, self.offers,
-                               offer_id, card.url, list_title or "")
+                               offer_id, product_url, list_title or "")
             log.info("命中商品 %s（累计 %s）", offer_id, len(self.offers))
         denied_visit = None
+        unavailable = None
 
         def read():
-            nonlocal denied_visit
-            observation = visit.observe(card.url)
+            nonlocal denied_visit, unavailable
+            observation = visit.observe(product_url)
             if isinstance(observation, detail_visit.DeniedVisit):
                 denied_visit = observation
                 return detail.Observation.denied(observation.raw_html, observation.evidence)
+            if (isinstance(observation, detail.Observation)
+                    and observation.kind is detail.FailureKind.UNAVAILABLE):
+                unavailable = observation
             return self._record_read(observation, card, offer_id)
 
         try:
@@ -277,7 +300,7 @@ class ShopWalk:
                 self.db, self.cfg, self.human, self.round_id,
                 detail.DetailTarget(
                     shop_key=self.shop.key, shop_url=self.shop.url,
-                    shop_name=self.shop.name, product_url=card.url,
+                    shop_name=self.shop.name, product_url=product_url,
                     slot_key=card.ref, offer_id=offer_id, list_title=list_title,
                     duplicate=not first_time and not retry),
                 read, attempts=1)
@@ -301,6 +324,11 @@ class ShopWalk:
         elif result.outcome is detail.Outcome.DUPLICATE:
             self.record(click_events.skipped(card.card_ref, offer_id,
                                             click_events.SkipReason.DUPLICATE))
+        elif result.outcome is detail.Outcome.FAILED and unavailable is not None:
+            # 失败快照已经写好；点击事件带上存档回指，从事件可直达证据（ADR-0057）。
+            raw = result.evidence.path if result.evidence is not None else None
+            self.record(click_events.unavailable(
+                card.card_ref, offer_id, criterion=unavailable.criterion, raw=raw))
         self.emit("popup_close", offer_id=offer_id)
         card.close()
         # 失败与「没读到编号」一样：对调用方来说这张卡没有拿到商品（只留了失败行）。
@@ -311,6 +339,9 @@ class ShopWalk:
         if observation.ok:
             self.emit("detail_parse", offer_id=offer_id,
                     note=f"sku_count={observation.sku_count}")
+            return observation
+        if observation.kind is detail.FailureKind.UNAVAILABLE:
+            # 点击事件要等失败快照的存档引用，由 _ingest 在拿回结果后统一记 click_404。
             return observation
         self.record(click_events.unreadable(card.card_ref, offer_id))
         if observation.kind is detail.FailureKind.PARSE:

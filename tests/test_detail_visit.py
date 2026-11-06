@@ -588,8 +588,40 @@ class UnknownPageArchiveTests(unittest.TestCase):
         directory = self.cfg.raw_page_dir / "round_7"
         return sorted(p.name for p in directory.glob("*")) if directory.exists() else []
 
-    def test_a_transient_404_is_archived_before_it_redirects_home(self):
-        """现场形状：窗口先空壳、再 404、随后跳首页；存的是 404 那份，事件记最终首页。"""
+    def test_the_first_unknown_snapshot_is_archived_when_the_final_state_differs(self):
+        """快照取窗口内第一次 context-unknown，事件同时记最终判读（未知页线，非 404）。"""
+        page = FakePage("about:blank", body="", html="<html><body>blank</body></html>",
+                        states=[
+                            {"loaded": False, "url": "about:blank", "title": "",
+                             "ready_state": "loading", "body": ""},
+                            {"loaded": True, "business": False, "url": self.TARGET,
+                             "title": "某个商品页", "ready_state": "complete",
+                             "body": "有正文", "html": "<html><body>unknown</body></html>"},
+                            {"loaded": True, "business": False, "url": self.TARGET,
+                             "title": "另一个标题", "ready_state": "complete",
+                             "body": "还是正文", "html": "<html><body>unknown-final</body></html>"},
+                        ])
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            with self.assertRaises(guard.PageEvidenceUnavailable):
+                self.begin(page)
+
+        self.assertEqual(self.page_files(), ["38602738317.unknown.html"])
+        self.assertEqual(self.archived("38602738317.unknown.html"),
+                         "<html><body>unknown</body></html>")
+        [event] = self.unknown_events()
+        self.assertEqual(event["offer_id"], "38602738317")
+        note = event["note"]
+        for fragment in (
+                "stage=settle", "snapshot=first-unknown", "reason=context-unknown",
+                f"url={self.TARGET}", "title=某个商品页", "ready_state=complete",
+                f"final_url={self.TARGET}", "final_title=另一个标题",
+                "identity=38602738317", "card=card-p2-i11",
+                "archive=round_7/38602738317.unknown.html"):
+            self.assertIn(fragment, note)
+
+    def test_a_transient_404_returns_an_unavailable_visit_with_the_404_html(self):
+        """现场形状：窗口先空壳、再 404、随后跳首页；404 一出现就定论，存的是 404 那份。"""
         page = FakePage("about:blank", body="", html="<html><body>blank</body></html>",
                         states=[
                             {"loaded": False, "url": "about:blank", "title": "",
@@ -603,22 +635,48 @@ class UnknownPageArchiveTests(unittest.TestCase):
                         ])
         clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
         with patch.object(waiting, "time", clock):
-            with self.assertRaises(guard.PageEvidenceUnavailable):
-                self.begin(page)
+            visit = self.begin(page)
 
-        self.assertEqual(self.page_files(), ["38602738317.unknown.html"])
-        self.assertEqual(self.archived("38602738317.unknown.html"),
-                         "<html><body>404</body></html>")
-        [event] = self.unknown_events()
-        self.assertEqual(event["offer_id"], "38602738317")
-        note = event["note"]
-        for fragment in (
-                "stage=settle", "snapshot=first-unknown", "reason=context-unknown",
-                f"url={self.WRONG}", "title=404-阿里巴巴", "ready_state=complete",
-                f"final_url={self.HOME}", "final_title=阿里巴巴",
-                "identity=38602738317", "card=card-p2-i11",
-                "archive=round_7/38602738317.unknown.html"):
-            self.assertIn(fragment, note)
+        self.assertIsInstance(visit, detail_visit.UnavailableVisit)
+        self.assertEqual(visit.criterion, guard.DETAIL_UNAVAILABLE_WRONGPAGE)
+        self.assertEqual(visit.offer_id, "38602738317")
+        self.assertEqual(visit.target_url, self.TARGET)
+        self.assertEqual(visit.html, "<html><body>404</body></html>")
+        self.assertLessEqual(clock.now, detail_visit.DETAIL_READY_POLL_SEC,
+                             "看见 404 立即定论，不空转 10 秒")
+        self.assertEqual(self.page_files(), [])
+        self.assertEqual(self.unknown_events(), [])
+
+    def test_a_404_after_a_remembered_unknown_discards_the_unknown_snapshot(self):
+        """窗口里先见过未知页、随后才 404：按不可用定论，不写 .unknown、不发 page_unknown。"""
+        page = FakePage(self.TARGET, body="正文", html="<html><body>unknown</body></html>",
+                        states=[
+                            {"loaded": True, "business": False, "url": self.TARGET,
+                             "title": "某个商品页", "ready_state": "complete",
+                             "body": "正文", "html": "<html><body>unknown</body></html>"},
+                            {"loaded": True, "business": False, "url": self.WRONG,
+                             "title": "404-阿里巴巴", "ready_state": "complete",
+                             "body": "页面不存在", "html": "<html><body>404</body></html>"},
+                        ])
+        clock = GuardClock(step=detail_visit.DETAIL_READY_POLL_SEC)
+        with patch.object(waiting, "time", clock):
+            visit = self.begin(page)
+
+        self.assertIsInstance(visit, detail_visit.UnavailableVisit)
+        self.assertEqual(visit.html, "<html><body>404</body></html>")
+        self.assertEqual(self.page_files(), [])
+        self.assertEqual(self.unknown_events(), [])
+
+    def test_the_notfound_home_alone_is_the_late_form(self):
+        page = FakePage(self.HOME, business=False, title="阿里1688首页", body="首页",
+                        html="<html><body>home</body></html>")
+        visit = self.begin(page)
+
+        self.assertIsInstance(visit, detail_visit.UnavailableVisit)
+        self.assertEqual(visit.criterion, guard.DETAIL_UNAVAILABLE_NOTFOUND_HOME)
+        self.assertEqual(visit.html, "<html><body>home</body></html>")
+        self.assertEqual(self.page_files(), [])
+        self.assertEqual(self.unknown_events(), [])
 
     def test_a_shell_that_never_loads_archives_the_final_state(self):
         page = FakePage("about:blank", body="", html="<html><body></body></html>",
@@ -650,10 +708,10 @@ class UnknownPageArchiveTests(unittest.TestCase):
         self.assertIsInstance(visit, detail_visit.ReadyDetailVisit)
 
         page.business = False
-        page.url = self.WRONG
-        page.title = "404-阿里巴巴"
-        page.body = "页面不存在"
-        page.html = "<html><body>404</body></html>"
+        page.url = PRODUCT_URL
+        page.title = "某个商品页"
+        page.body = "正文"
+        page.html = "<html><body>unknown</body></html>"
         with self.assertRaises(guard.PageEvidenceUnavailable):
             visit.observe(PRODUCT_URL)
 
@@ -661,8 +719,28 @@ class UnknownPageArchiveTests(unittest.TestCase):
         [event] = self.unknown_events()
         self.assertIn("stage=observe", event["note"])
         self.assertIn("snapshot=final", event["note"])
-        self.assertIn(f"url={self.WRONG}", event["note"])
-        self.assertEqual(self.archived("11.unknown.html"), "<html><body>404</body></html>")
+        self.assertIn(f"url={PRODUCT_URL}", event["note"])
+        self.assertEqual(self.archived("11.unknown.html"), "<html><body>unknown</body></html>")
+
+    def test_a_late_404_becomes_an_unavailable_observation(self):
+        """可读等待里页面变成 404：交回不可用观测，不写 .unknown、不发 page_unknown。"""
+        page = FakePage(PRODUCT_URL, business=True, html="<html>detail</html>")
+        visit = self.begin(page, offer_id="11")
+        self.assertIsInstance(visit, detail_visit.ReadyDetailVisit)
+
+        page.business = False
+        page.url = self.WRONG
+        page.title = "404-阿里巴巴"
+        page.body = "页面不存在"
+        page.html = "<html><body>404</body></html>"
+        observation = visit.observe(PRODUCT_URL)
+
+        self.assertEqual(observation.kind, detail.FailureKind.UNAVAILABLE)
+        self.assertEqual(observation.criterion, guard.DETAIL_UNAVAILABLE_WRONGPAGE)
+        self.assertEqual(observation.raw_html, "<html><body>404</body></html>")
+        self.assertIn("详情页不可用", observation.failure)
+        self.assertEqual(self.page_files(), [])
+        self.assertEqual(self.unknown_events(), [])
 
     def test_deny_and_intervention_do_not_add_an_unknown_archive(self):
         deny = FakePage("https://s.1688.com/bsop-punish?x=1", html="<html>deny</html>")

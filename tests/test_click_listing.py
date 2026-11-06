@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, call, patch
 
 from playwright.sync_api import Error as PlaywrightError
 
-from bestseller_monitor import (browser_pw, click_listing, detail, detail_visit,
+from bestseller_monitor import (browser_pw, click_listing, dedupe, detail, detail_visit,
                                 listing, rounds, stop_request, waiting)
 from bestseller_monitor.config import Shop
 from bestseller_monitor.db import (Database, DayBoundaryReached, DetailBudgetExhausted,
@@ -50,6 +50,8 @@ class ClickListingTestCase(unittest.TestCase):
 
     def emit(self, event: str, **kw: object) -> None:
         self.events.append((event, kw))
+        # 与生产同形：事件面同时落库，失败率/点击口径的用例才看得到同一份事实。
+        self.db.event_logger(self.round_id)(event, **kw)
 
     def event_names(self) -> list[str]:
         return [event for event, _ in self.events]
@@ -711,6 +713,131 @@ class DenyArchiveTests(ClickListingTestCase):
 
         self.assertIsNone(owner._archive_intervention(page, "slider", None))
         self.assertFalse(cfg.raw_page_dir.exists())
+
+
+class UnavailableCardTests(ClickListingTestCase):
+    """详情页不可用（404/wrongpage）：按卡片失败继续，不停轮、不双计。"""
+
+    WRONG = "https://page.1688.com/shtml/static/wrongpage.html"
+    TARGET = "https://detail.1688.com/offer/404.html"
+
+    def gone_card(self, title: str = "商品404", **kw):
+        opts = dict(offer_id=None, target_url=self.TARGET, page_url=self.WRONG,
+                    page_title="404-阿里巴巴", page_business=False,
+                    page_html="<html><body>404</body></html>")
+        opts.update(kw)
+        return FakeCard(title, **opts)
+
+    def test_a_404_card_is_a_failure_and_the_walk_continues(self):
+        cfg = crawler_cfg()
+        first = self.gone_card()
+        page, offers, pages_read = self.crawl(
+            [[first, FakeCard("商品2", offer_id="22")]], cfg=cfg)
+
+        self.assertEqual([oid for _, oid, *_ in offers], ["404", "22"])
+        self.assertEqual(first.closes, 1)
+        rows = self.snapshots("失败")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["offer_id"], rows[0]["attempt"]), ("404", 1))
+        note = rows[0]["detail_note"]
+        for fragment in ("详情页不可用", "criterion=wrongpage-url",
+                         f"url={self.WRONG}", "title=404-阿里巴巴", "原始页面："):
+            self.assertIn(fragment, note)
+        self.assertEqual(self.event_names(), [
+            "list_page", "list_cards", "product_open", "popup_open", "click_404",
+            "popup_close", "product_open", "popup_open", "detail_parse", "click_ok",
+            "popup_close"])
+        [click_note] = self.notes("click_404")
+        self.assertIn("page=1&idx=0&offer_id=404&criterion=wrongpage-url&raw=", click_note)
+        raw = click_note.split("&raw=", 1)[1]
+        self.assertEqual((cfg.raw_page_dir / raw).read_text(encoding="utf-8"),
+                         "<html><body>404</body></html>")
+        pending = list(self.db.pending_offers(self.round_id, max_attempts=2))
+        self.assertEqual([row["offer_id"] for row in pending], ["404"],
+                         "详情阶段补采应接手一次重试")
+
+    def test_a_404_card_is_not_double_counted_in_the_click_card_failures(self):
+        self.crawl([[self.gone_card(), FakeCard("商品2", offer_id="22")]])
+
+        tally = self.db.round_tally(self.round_id)
+        self.assertEqual(tally.click_card_failures, 0)
+        self.assertEqual(tally.total.discovered, 2)
+        self.assertEqual(tally.total.handled, 1)
+        self.assertEqual(tally.total.failed_offers, 1)
+
+    def test_a_404_card_binds_its_opportunity_to_the_offer(self):
+        """补采按 offer 再申请一次详情机会：复用卡片这一行，不占第二个名额。"""
+        self.crawl([[self.gone_card(), FakeCard("商品2", offer_id="22")]])
+
+        def ledger():
+            return [tuple(row) for row in self.conn.execute(
+                "SELECT identity, offer_id FROM detail_opportunities "
+                "WHERE round_id=? AND shop_key=? ORDER BY identity",
+                (self.round_id, "A01")).fetchall()]
+
+        self.assertEqual(ledger(), [("card:p1:i0", "404"), ("card:p1:i1", "22")])
+        dedupe.claim_slot(self.db, self.round_id, "A01", "404", 1000)
+        self.assertEqual(ledger(), [("card:p1:i0", "404"), ("card:p1:i1", "22")])
+
+    def test_a_404_without_a_target_url_is_a_click_failure(self):
+        card = FakeCard("商品404", offer_id=None, page_url=self.WRONG,
+                        page_title="404-阿里巴巴", page_business=False,
+                        page_html="<html><body>404</body></html>")
+        page, offers, _ = self.crawl([[card, FakeCard("商品2", offer_id="22")]])
+
+        self.assertEqual([oid for _, oid, *_ in offers], ["22"])
+        self.assertEqual(self.notes("click_url_notoffer"),
+                         ["page=1&idx=0&why=wrongpage-url"])
+        self.assertEqual(self.event_names(), [
+            "list_page", "list_cards", "product_open", "click_url_notoffer",
+            "popup_close", "product_open", "popup_open", "detail_parse", "click_ok",
+            "popup_close"])
+        self.assertEqual(self.db.click_card_failures(self.round_id), 1)
+        self.assertEqual([row["offer_id"] for row in self.snapshots("失败")], [])
+        self.assertEqual(card.closes, 1)
+
+    def test_a_404_for_a_product_collected_today_is_a_same_day_skip(self):
+        # 用不同的商品名避开「同名暂缓」；这里要测的是按商品编号的同日去重。
+        self.collected_today("404", "旧商品名")
+        card = self.gone_card()
+        page, offers, _ = self.crawl([[card]])
+
+        self.assertEqual([oid for _, oid, *_ in offers], ["404"])
+        self.assertEqual(self.snapshots("失败"), [])
+        self.assertEqual(self.notes("click_skipped"),
+                         ["page=1&idx=0&offer_id=404"])
+        self.assertEqual(self.db.detail_opportunities(self.round_id, "A01"), [])
+        self.assertEqual(card.closes, 1)
+
+    def test_a_duplicate_404_is_a_click_skip_not_a_second_failure(self):
+        page, offers, _ = self.crawl(
+            [[self.gone_card("商品404a"), self.gone_card("商品404b")]])
+
+        self.assertEqual(len(self.snapshots("失败")), 1)
+        self.assertEqual(len(self.notes("click_404")), 1)
+        self.assertEqual(self.notes("click_skipped"),
+                         ["page=1&idx=1&offer_id=404&dup=1"])
+
+    def test_a_late_404_during_the_read_is_still_a_card_failure(self):
+        states = [
+            {"loaded": True, "business": True,
+             "url": "https://detail.1688.com/offer/11.html",
+             "title": "商品", "body": "正常商品详情", "html": "<html>detail</html>"},
+            {"loaded": True, "business": False, "url": self.WRONG,
+             "title": "404-阿里巴巴", "body": "页面不存在",
+             "html": "<html><body>404</body></html>"},
+        ]
+        card = FakeCard("商品1", offer_id="11", page_states=states)
+        page, offers, _ = self.crawl([[card]])
+
+        self.assertEqual([oid for _, oid, *_ in offers], ["11"])
+        rows = self.snapshots("失败")
+        self.assertEqual((rows[0]["offer_id"], rows[0]["attempt"]), ("11", 1))
+        self.assertIn("criterion=wrongpage-url", rows[0]["detail_note"])
+        self.assertEqual(self.event_names(), [
+            "list_page", "list_cards", "product_open", "popup_open", "click_404",
+            "popup_close"])
+        self.assertEqual(card.closes, 1)
 
 
 if __name__ == "__main__":

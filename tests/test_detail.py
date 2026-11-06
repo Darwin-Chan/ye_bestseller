@@ -396,6 +396,70 @@ class FailureTests(DetailTestCase):
         self.human.sleep.assert_not_called()
 
 
+class UnavailableObservationTests(DetailTestCase):
+    """详情页不可用：失败快照 + 既有存档 + 判据事实；不宣称商品下架。"""
+
+    WRONG = "https://page.1688.com/shtml/static/wrongpage.html"
+
+    def unavailable(self, *, html="<html><body>404</body></html>"):
+        return detail.Observation.unavailable(
+            criterion="wrongpage-url", url=self.WRONG, title="404-阿里巴巴", html=html)
+
+    def test_an_unavailable_observation_is_a_failure_with_the_page_archived(self):
+        notes: list[str] = []
+        result = self.capture(self.target(), self.observe(self.unavailable()),
+                              attempts=1, on_attempt_failed=notes.append)
+
+        self.assertEqual(result.outcome, detail.Outcome.FAILED)
+        [row] = self.snapshots("失败")
+        self.assertEqual((row["offer_id"], row["attempt"]), ("11", 1))
+        for fragment in ("详情页不可用", "criterion=wrongpage-url", f"url={self.WRONG}",
+                         "title=404-阿里巴巴", "原始页面："):
+            self.assertIn(fragment, row["detail_note"])
+        self.assertNotIn("下架", row["detail_note"])
+        raw_path = Path(row["detail_note"].split("原始页面：")[1])
+        self.assertEqual(raw_path.read_text(encoding="utf-8"),
+                         "<html><body>404</body></html>")
+        self.assertEqual(result.evidence.path, raw_pages.relpath(self.cfg, raw_path))
+        self.assertEqual(notes, [row["detail_note"]])
+
+    def test_a_persistent_404_uses_the_attempt_budget(self):
+        result = self.capture(self.target(offer_id="11", slot_key="11"),
+                              self.observe(self.unavailable()))
+
+        self.assertEqual(result.outcome, detail.Outcome.FAILED)
+        self.assertEqual(self.visits, self.cfg.max_attempts_per_page)
+        self.assertEqual([row["attempt"] for row in self.snapshots("失败")],
+                         list(range(1, self.cfg.max_attempts_per_page + 1)))
+        self.assertEqual(self.db.detail_attempts_used(self.round_id, "A01", "11"),
+                         self.cfg.max_attempts_per_page)
+
+    def test_a_later_success_clears_the_unavailable_failures(self):
+        result = self.capture(self.target(offer_id="11", slot_key="11"),
+                              self.observe(self.unavailable(), self.payload("11")))
+
+        self.assertEqual(result.outcome, detail.Outcome.SUBMITTED)
+        self.assertEqual(self.snapshots("失败"), [])
+        self.assertEqual([row["attempt"] for row in self.snapshots("成功")], [2])
+
+    def test_an_unavailable_without_html_keeps_the_reason_only(self):
+        result = self.capture(self.target(), self.observe(self.unavailable(html="")),
+                              attempts=1)
+
+        self.assertEqual(result.outcome, detail.Outcome.FAILED)
+        note = self.snapshots("失败")[0]["detail_note"]
+        self.assertIn("详情页不可用", note)
+        self.assertNotIn("原始页面：", note)
+        self.assertIsNone(result.evidence)
+
+    def test_the_unavailable_note_folds_separators_in_the_url(self):
+        """URL 自带 `;` 时折成中文逗号，不破坏失败备注的既有读法。"""
+        observation = detail.Observation.unavailable(
+            criterion="wrongpage-url", url="https://x.example/a;b")
+
+        self.assertIn("url=https://x.example/a，b", observation.failure)
+
+
 class SubmitTests(DetailTestCase):
     """成功提交：整条商品结果一次写进去，提交之后才判该不该停。"""
 

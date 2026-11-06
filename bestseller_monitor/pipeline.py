@@ -683,6 +683,11 @@ def _capture_one_pw(db: Database, cfg: Config, human: Humanizer, round_id: int, 
             raise RuntimeError("逐店补采的导航 adapter 不应返回 NotOpenedVisit")
         if isinstance(visit, detail_visit.ReadFailedVisit):
             return visit.observation
+        if isinstance(visit, detail_visit.UnavailableVisit):
+            # 详情页不可用（404/wrongpage）：按普通失败观测交给尝试额度，不当未知页停轮。
+            log.warning("店铺 %s 商品 %s 补采命中详情页不可用（%s）",
+                        offer["shop_key"], offer["offer_id"], visit.criterion)
+            return visit.observe(offer["product_url"])
         if isinstance(visit, detail_visit.DeniedVisit):
             log.warning("店铺 %s 商品 %s 补采命中 deny 页", offer["shop_key"],
                         offer["offer_id"])

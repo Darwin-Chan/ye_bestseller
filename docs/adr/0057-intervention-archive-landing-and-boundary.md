@@ -106,3 +106,13 @@ deny 阶梯——一律不动。
 
 **代价**：未知页失败路径多一次有界 HTML 读取与一次落盘；事件面多一条 `page_unknown`。正常轮询
 与正常业务页不增加任何读写。`listing.prepare()` 的榜单首屏同类 raise 不在本次范围，另票处理。
+
+
+## 2026-11-06 修订：详情页不可用的存证
+
+404/wrongpage 不再是「未知页」，因此不写 `.unknown`、不发 `page_unknown`。详情访问 seam
+在把它判成确定性结果的那一刻，用同一条有界读取取 HTML，随失败快照落既有的
+`round_N/<offer_id>.html`（`detail.save_raw_page`），失败备注带 `criterion` / `url` /
+`title` 与「原始页面：」回指。没有商品编号（无 `target_url`）时没有失败快照，也就没有
+存档；点击事件记 `click_url_notoffer&why=<criterion>`。`.unknown` 命名与 `page_unknown`
+语义保持 2026-11-05 修订原样。

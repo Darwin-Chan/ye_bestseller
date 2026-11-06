@@ -10,9 +10,9 @@ from playwright.sync_api import Error as PlaywrightError
 
 from . import detail, raw_pages, waiting
 from .config import Config
-from .guard import (DenyTracker, PAGE_EVIDENCE_CONTEXT_UNKNOWN, PageEvidenceUnavailable,
-                    RoundDenyExceeded, ShopDenyExceeded, intervention_kind, is_deny_url,
-                    ready_detail_page)
+from .guard import (DenyTracker, DetailPageUnavailable, PAGE_EVIDENCE_CONTEXT_UNKNOWN,
+                    PageEvidenceUnavailable, RoundDenyExceeded, ShopDenyExceeded,
+                    intervention_kind, is_deny_url, ready_detail_page)
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,30 @@ class DeniedVisit:
 
     raw_html: str = ""
     evidence: raw_pages.RawPageReference | None = None
+
+
+@dataclass(frozen=True)
+class UnavailableVisit:
+    """详情访问落到了站点的错误页/错误首页：这一次导航拿不到商品页。
+
+    它不是未知页、也不是 deny：页面读到了、也认出来了，只是不是商品页。`html` 是
+    看见那一刻的有界读取（读不成时 `None`），供失败快照留证；`offer_id` 从冻结的
+    `target_url` 解析，页面已被重定向到首页时仍能认回本来要访问的商品。
+    """
+
+    target_url: str | None
+    criterion: str
+    offer_id: str | None = None
+    url: str | None = None
+    title: str | None = None
+    ready_state: str | None = None
+    html: str | None = None
+
+    def observe(self, product_url: str) -> detail.Observation:
+        """与 `ReadyDetailVisit.observe()` 同一份契约：交回一次不可用观测。"""
+        return detail.Observation.unavailable(
+            criterion=self.criterion, url=self.url, title=self.title,
+            html=self.html or "")
 
 
 @dataclass(frozen=True)
@@ -113,14 +137,19 @@ class ReadyDetailVisit:
             except BROWSER_IO_ERRORS as exc:
                 return detail.Observation.read_failed(exc)
             if denied:
-                guarded = self._guard()
+                try:
+                    guarded = self._guard()
+                except DetailPageUnavailable as gone:
+                    return self._unavailable_observation(gone)
                 if isinstance(guarded, detail.Observation):
                     return guarded
                 if guarded:
                     return self._denied_visit()
 
             try:
-                intervention = intervention_kind(self._page)
+                intervention = intervention_kind(self._page, detail_visit=True)
+            except DetailPageUnavailable as gone:
+                return self._unavailable_observation(gone)
             except BROWSER_IO_ERRORS as exc:
                 return detail.Observation.read_failed(exc)
             if intervention:
@@ -166,6 +195,12 @@ class ReadyDetailVisit:
         html = _read_raw_html(self._page)
         return DeniedVisit(html, _archive(self._archive_deny, html))
 
+    def _unavailable_observation(self, gone: DetailPageUnavailable) -> detail.Observation:
+        """看见 404/wrongpage 的那一刻就地读一份 HTML：晚一步读到的会是首页。"""
+        return detail.Observation.unavailable(
+            criterion=gone.criterion, url=gone.url, title=gone.title,
+            html=_read_bounded_html(self._page) or "")
+
     def _guard(self) -> bool | detail.Observation:
         try:
             result = ready_detail_page(
@@ -189,13 +224,17 @@ class ReadyDetailVisit:
             return detail.Observation.read_failed(exc)
 
 
-def _read_unknown_html(page) -> str | None:
-    """未知页 HTML 的有界读取；`None` = 读不成，空串 = 读到的文档为空。"""
+def _read_bounded_html(page) -> str | None:
+    """页面的有界读取；`None` = 读不成，空串 = 读到的文档为空。
+
+    未知页存证与 404/wrongpage 存证共用：这两条路径的页面都可能已经卡死，
+    `page.content()` 没有 timeout。
+    """
     try:
         html = page.locator("html").evaluate(
             "el => el.outerHTML", timeout=UNKNOWN_ARCHIVE_TIMEOUT_MS)
     except Exception:  # noqa: BLE001 - 取证永远不改变控制流
-        log.debug("未知页 HTML 读取失败，忽略", exc_info=True)
+        log.debug("有界 HTML 读取失败，忽略", exc_info=True)
         return None
     return html if isinstance(html, str) else None
 
@@ -218,7 +257,7 @@ def _snapshot_meta(exc: PageEvidenceUnavailable, page) -> _UnknownSnapshot:
 def _snapshot(page, exc: PageEvidenceUnavailable) -> _UnknownSnapshot:
     """判读事实 + 当时那份 HTML。"""
     meta = _snapshot_meta(exc, page)
-    return _UnknownSnapshot(_read_unknown_html(page), meta.reason, meta.url,
+    return _UnknownSnapshot(_read_bounded_html(page), meta.reason, meta.url,
                             meta.title, meta.ready_state)
 
 
@@ -234,10 +273,16 @@ def _target_offer_id(target_url: str | None) -> str | None:
     return found.group(1) if found else None
 
 
-def _note_value(value: str, *, limit: int = 200) -> str:
-    """备注值里的分隔符折成中文逗号，避免破坏既有 `;`/`=` 读法。"""
-    text = str(value).replace(";", "，").replace("\r", " ").replace("\n", " ")
-    return text[:limit]
+def _unavailable_visit(page, gone: DetailPageUnavailable,
+                       target_url: str | None) -> UnavailableVisit:
+    """把判据交回的 404/wrongpage 事实翻成访问结果，并就地留一份页面 HTML。
+
+    读取发生在「看见」的这一刻：错后一步，页面已经跳到首页。
+    """
+    return UnavailableVisit(
+        target_url=target_url, criterion=gone.criterion,
+        offer_id=_target_offer_id(target_url), url=gone.url, title=gone.title,
+        ready_state=gone.ready_state, html=_read_bounded_html(page))
 
 
 def _append_state(parts: list[str], prefix: str, snapshot: _UnknownSnapshot) -> None:
@@ -245,15 +290,15 @@ def _append_state(parts: list[str], prefix: str, snapshot: _UnknownSnapshot) -> 
     if snapshot.url is None:
         parts.append(f"{prefix}url_unreadable=1")
     else:
-        parts.append(f"{prefix}url={_note_value(snapshot.url, limit=1000)}")
+        parts.append(f"{prefix}url={detail.note_value(snapshot.url, limit=1000)}")
     if snapshot.title is None:
         parts.append(f"{prefix}title_unreadable=1")
     else:
-        parts.append(f"{prefix}title={_note_value(snapshot.title)}")
+        parts.append(f"{prefix}title={detail.note_value(snapshot.title)}")
     if snapshot.ready_state is None:
         parts.append(f"{prefix}ready_state_unreadable=1")
     else:
-        parts.append(f"{prefix}ready_state={_note_value(snapshot.ready_state, limit=40)}")
+        parts.append(f"{prefix}ready_state={detail.note_value(snapshot.ready_state, limit=40)}")
 
 
 def _unknown_note(*, stage: str, kind: str, snapshot: _UnknownSnapshot,
@@ -267,13 +312,13 @@ def _unknown_note(*, stage: str, kind: str, snapshot: _UnknownSnapshot,
     if first is not None and kind == "final":
         _append_state(parts, "first_", first)
     if target_url:
-        parts.append(f"target_url={_note_value(target_url, limit=1000)}")
+        parts.append(f"target_url={detail.note_value(target_url, limit=1000)}")
     if identity:
-        parts.append(f"identity={_note_value(identity, limit=80)}")
+        parts.append(f"identity={detail.note_value(identity, limit=80)}")
     else:
         parts.append("identity_unknown=1")
     if card:
-        parts.append(f"card={_note_value(card, limit=80)}")
+        parts.append(f"card={detail.note_value(card, limit=80)}")
     if html_len is None:
         parts.append("html_unreadable=1")
     else:
@@ -360,7 +405,7 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
                         deny_tracker: DenyTracker | None = None,
                         shop_key: str | None = None,
                         on_intervention=None,
-                        on_page_unknown=None) -> bool:
+                        on_page_unknown=None) -> bool | UnavailableVisit:
     """刚打开的详情页先判读一次；「还没渲染出来」时给一段就绪窗口等待重判。
 
     「还没渲染出来」不是「无法验证」：弹窗可能先落在空白页或空壳文档上，交接的同一瞬间
@@ -371,6 +416,9 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
     （issues-08-11 票 02/07）。deny 与人工介入各自即刻走自己的路径，不进本窗口；
     等待期间收到停止请求照旧穿透。窗口与详情页可读等待同一量级（`DETAIL_READY_TIMEOUT_SEC`）：
     先「可判读」后「可读」。
+
+    404/wrongpage 是第三种定论：判出来就立即交回 `UnavailableVisit`，不等满窗口——
+    这一页自己会跳到首页，页面内不可能恢复成商品页。
     """
     remembered: _UnknownSnapshot | None = None
 
@@ -386,8 +434,13 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
             shop_key=shop_key, target_url=opened.target_url,
             on_intervention=on_intervention)
 
+    def unavailable(gone: DetailPageUnavailable) -> UnavailableVisit:
+        return _unavailable_visit(opened.page, gone, opened.target_url)
+
     try:
         return judge()
+    except DetailPageUnavailable as gone:
+        return unavailable(gone)
     except PageEvidenceUnavailable as exc:
         remember(exc)  # 还没渲染出来：进就绪窗口等它，不是判据的意见
 
@@ -395,6 +448,8 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
         try:
             # 包一层真值：False=页面可用 也是定论，不许被原语当成「还没等到」。
             return (True, judge())
+        except DetailPageUnavailable as gone:
+            return (True, unavailable(gone))
         except PageEvidenceUnavailable as exc:
             remember(exc)
             return None
@@ -406,6 +461,8 @@ def _settle_detail_page(opened: OpenedDetail, cfg: Config, *, emit=None,
                     DETAIL_READY_TIMEOUT_SEC)
         try:
             return judge()
+        except DetailPageUnavailable as gone:
+            return unavailable(gone)
         except PageEvidenceUnavailable as exc:
             _run_page_unknown(on_page_unknown, opened.page, exc, "settle",
                               first=remembered)
@@ -423,7 +480,7 @@ def begin_detail_visit(
     pacing=None,
     round_id: int | None = None,
     offer_id=None,
-) -> NotOpenedVisit | ReadFailedVisit | DeniedVisit | ReadyDetailVisit:
+) -> NotOpenedVisit | ReadFailedVisit | DeniedVisit | UnavailableVisit | ReadyDetailVisit:
     """取得详情页并完成初次 guard，交回一次性的后续读取 capability。
 
     初次判读走 `_settle_detail_page`：刚打开的弹窗上「还没渲染出来」不算无法验证，
@@ -500,7 +557,7 @@ def begin_detail_visit(
             first=first)
 
     try:
-        denied = _settle_detail_page(
+        settled = _settle_detail_page(
             opened, cfg, emit=emit, deny_tracker=deny_tracker, shop_key=shop_key,
             on_intervention=archive_intervention, on_page_unknown=archive_unknown)
     except (ShopDenyExceeded, RoundDenyExceeded) as exc:
@@ -508,7 +565,9 @@ def begin_detail_visit(
         raise
     except BROWSER_IO_ERRORS as exc:
         return ReadFailedVisit(exc, detail.Observation.read_failed(exc))
-    if denied:
+    if isinstance(settled, UnavailableVisit):
+        return settled
+    if settled:
         html = _read_raw_html(opened.page)
         return DeniedVisit(html, _archive(archive_deny, html))
     return ReadyDetailVisit(

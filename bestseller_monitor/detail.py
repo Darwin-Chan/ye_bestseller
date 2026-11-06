@@ -78,6 +78,7 @@ class FailureKind(str, Enum):
     READ = "read"        # 读不到页面内容（导航、连接、取内容都算）
     PARSE = "parse"      # 读到了页面，但解析不了（或取主图时崩了）
     DENY = "deny"        # 访问层再次确认反爬拦截，不是商品失败
+    UNAVAILABLE = "unavailable"  # 详情页落到了站点错误页/错误首页（不是解析失败）
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,9 @@ class DetailTarget:
 class Observation:
     """adapter 交回的一次观测：成功 payload，或失败原因。
 
-    失败文案的用词收在这里（读不到页 / 解析失败 / 解析崩了），由 `observe_html` 挑。
+    失败文案的用词收在这里（读不到页 / 解析失败 / 解析崩了 / 详情页不可用），由
+    `observe_html` 与 `unavailable` 挑；`criterion` / `source_url` / `source_title`
+    是「详情页不可用」那一路的判据事实，供失败备注与点击事件事后核对。
     """
 
     payload: dict | None = None
@@ -110,6 +113,9 @@ class Observation:
     raw_html: str = ""        # 失败时的原始页内容，有则存档供校准
     kind: FailureKind | None = None
     evidence: raw_pages.RawPageReference | None = None
+    criterion: str | None = None
+    source_url: str | None = None
+    source_title: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -132,12 +138,39 @@ class Observation:
                    kind=FailureKind.DENY, evidence=evidence)
 
     @classmethod
+    def unavailable(cls, *, criterion: str | None = None, url: str | None = None,
+                    title: str | None = None, html: str = "") -> "Observation":
+        """详情页不可用：站点 404 兜底页 / 404 标题 / 带 notfound 的首页。
+
+        它是确定性结果，不是「页面上下文未知」；文案不宣称商品已下架。
+        """
+        parts = ["详情页不可用（目标网站 404/wrongpage 兜底页"]
+        if criterion:
+            parts.append(f"criterion={note_value(criterion, limit=80)}")
+        if url:
+            parts.append(f"url={note_value(url, limit=1000)}")
+        if title:
+            parts.append(f"title={note_value(title)}")
+        return cls(failure="；".join(parts) + "）", raw_html=html or "",
+                   kind=FailureKind.UNAVAILABLE, criterion=criterion,
+                   source_url=url, source_title=title)
+
+    @classmethod
     def parse_failed(cls, exc: Exception, html: str = "") -> "Observation":
         return cls(failure=f"解析失败：{exc}", raw_html=html, kind=FailureKind.PARSE)
 
     @classmethod
     def parse_crashed(cls, exc: Exception, html: str = "") -> "Observation":
         return cls(failure=f"详情页解析异常：{exc}", raw_html=html, kind=FailureKind.PARSE)
+
+
+def note_value(value: str, *, limit: int = 200) -> str:
+    """备注里的值：折掉分隔符与换行，截断，避免破坏既有 `；` 读法。
+
+    详情失败文案与详情访问的 `page_unknown` 备注共用这一份口径。
+    """
+    text = str(value).replace(";", "，").replace("\r", " ").replace("\n", " ")
+    return text[:limit]
 
 
 def observe_html(html: str, product_url: str) -> Observation:
@@ -228,14 +261,14 @@ def _capture_attempts(db: Database, cfg: Config, human, round_id: int, target: D
                       read, offer_id: str, first_attempt: int, last_attempt: int,
                       on_attempt_failed) -> CaptureResult:
     """按额度试到成功为止：失败记一行，最后一次失败就以 FAILED 收场。"""
-    note = ""
+    failure_evidence = None
     for attempt in range(first_attempt, last_attempt + 1):
         observation = read()
         if observation.kind is FailureKind.DENY:
             return CaptureResult(Outcome.DENIED, offer_id, evidence=observation.evidence)
         payload = observation.payload if observation.failure is None else None
         if payload is None:
-            note = _failure_note(cfg, round_id, offer_id, observation)
+            note, failure_evidence = _failure_record(cfg, round_id, offer_id, observation)
             db.mark_failure(round_id, target.shop_key, offer_id, attempt, note,
                             shop_url=target.shop_url, shop_name=target.shop_name,
                             product_url=target.product_url, product_name=target.list_title)
@@ -270,7 +303,7 @@ def _capture_attempts(db: Database, cfg: Config, human, round_id: int, target: D
         log.info("店铺 %s 商品 %s 抓取成功：%s 个 SKU（第 %s 次尝试）",
                  target.shop_key, offer_id, len(payload["rows"]), attempt)
         return CaptureResult(Outcome.SUBMITTED, offer_id, sku_count=len(payload["rows"]))
-    return CaptureResult(Outcome.FAILED, offer_id)
+    return CaptureResult(Outcome.FAILED, offer_id, evidence=failure_evidence)
 
 
 def _attach_sku_image_evidence(rows: list[dict], main_image: dict, acquire) -> None:
@@ -298,10 +331,14 @@ def _attach_sku_image_evidence(rows: list[dict], main_image: dict, acquire) -> N
             row["sku_image_evidence"] = {"url": None, "source": SKU_IMAGE_NONE}
 
 
-def _failure_note(cfg: Config, round_id: int, offer_id: str,
-                  observation: Observation) -> str:
-    """失败文案：原因 + 有原始页时存档并附上路径。"""
+def _failure_record(cfg: Config, round_id: int, offer_id: str,
+                    observation: Observation
+                    ) -> tuple[str, raw_pages.RawPageReference | None]:
+    """失败文案与存档引用：原因 + 有原始页时存档并附上路径。"""
     note = observation.failure or "详情页读取失败"
+    evidence = None
     if observation.raw_html:
-        note = f"{note}；原始页面：{save_raw_page(cfg, round_id, offer_id, observation.raw_html)}"
-    return note
+        path = save_raw_page(cfg, round_id, offer_id, observation.raw_html)
+        note = f"{note}；原始页面：{path}"
+        evidence = raw_pages.reference(cfg, path)
+    return note, evidence

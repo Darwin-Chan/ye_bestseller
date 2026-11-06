@@ -26,7 +26,7 @@ from bestseller_monitor.guard import (InterventionTimeout, RoundDenyExceeded,
 from bestseller_monitor.listing import ListingLoadFailed
 from bestseller_monitor.rounds import RoundRequest, ShopScope
 from frozen_clock import frozen_clock
-from helpers import crawler_cfg, isolated_locks, new_round
+from helpers import FakePage, crawler_cfg, isolated_locks, new_round
 from tools import check_orphans
 
 
@@ -1003,6 +1003,168 @@ class P1Tests(unittest.TestCase):
         tally = self.db.round_tally(round_id)
         self.assertEqual((tally.discovered, tally.handled, tally.success_offers, tally.success_skus),
                          (2, 2, 1, 1))
+
+
+    # ---------- 详情页不可用（404/wrongpage）在补采路径上的口径 ----------
+
+    WRONG = "https://page.1688.com/shtml/static/wrongpage.html"
+
+    @staticmethod
+    def _offer_row(offer_id: str, *, shop_key="A01", shop_url="https://shop.example/",
+                   shop_name="店铺A"):
+        return {
+            "shop_key": shop_key,
+            "shop_url": shop_url,
+            "shop_name": shop_name,
+            "offer_id": offer_id,
+            "product_url": f"https://detail.1688.com/offer/{offer_id}.html",
+            "list_title": f"商品{offer_id}",
+        }
+
+    @classmethod
+    def _gone_page(cls):
+        return FakePage(cls.WRONG, business=False, title="404-阿里巴巴",
+                        body="页面不存在", html="<html><body>404</body></html>")
+
+    def test_a_404_during_backfill_is_a_failure_not_a_round_pause(self):
+        round_id = new_round(self.db)
+        offer = self._offer_row("111")
+        events: list[tuple[str, dict]] = []
+        page = self._gone_page()
+
+        with patch.object(browser_pw, "navigate_detail",
+                          return_value=detail_visit.OpenedDetail(
+                              page, target_url=offer["product_url"])):
+            pipeline._capture_one_pw(
+                self.db, crawler_cfg(raw_page_dir=Path(self.tmp.name) / "raw"),
+                MagicMock(), round_id, offer, MagicMock(),
+                emit=lambda event, **kw: events.append((event, kw)))
+
+        rows = self.conn.execute(
+            "SELECT attempt, detail_note FROM snapshots "
+            "WHERE round_id=? AND page_status='失败' ORDER BY attempt", (round_id,),
+        ).fetchall()
+        self.assertEqual([row["attempt"] for row in rows], [1, 2])
+        for row in rows:
+            self.assertIn("详情页不可用", row["detail_note"])
+            self.assertIn("criterion=wrongpage-url", row["detail_note"])
+            self.assertIn("原始页面：", row["detail_note"])
+        fails = [kw for event, kw in events if event == "detail_fail"]
+        self.assertEqual(len(fails), 2)
+        for kw in fails:
+            self.assertIn("详情页不可用", kw["note"])
+            self.assertIn("criterion=wrongpage-url", kw["note"])
+            self.assertIn("原始页面：", kw["note"])
+
+    def test_a_404_then_a_good_page_in_backfill_submits_on_the_next_attempt(self):
+        round_id = new_round(self.db)
+        offer = self._offer_row("111")
+        gone = self._gone_page()
+        good = readable_mock_page()
+        good.content.return_value = DETAIL_HTML
+        calls = {"n": 0}
+
+        def navigate(page, product_url, emit=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return detail_visit.OpenedDetail(gone, target_url=product_url)
+            good.url = product_url
+            return detail_visit.OpenedDetail(good, target_url=product_url)
+
+        with patch.object(browser_pw, "navigate_detail", side_effect=navigate), \
+             patch.object(detail, "extract_main_image", return_value=None):
+            pipeline._capture_one_pw(
+                self.db, crawler_cfg(raw_page_dir=Path(self.tmp.name) / "raw"),
+                MagicMock(), round_id, offer, MagicMock())
+
+        rows = self.conn.execute(
+            "SELECT page_status, attempt FROM snapshots WHERE round_id=? ORDER BY id",
+            (round_id,),
+        ).fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("成功", 2)],
+                         "首次 404 记失败，下一次成功提交并清掉失败行")
+
+    def test_a_persistent_404_leaves_no_pending_detail_work(self):
+        round_id = new_round(self.db)
+        self.db.add_shop(round_id, "A01", "https://shop.example/", "店铺A")
+        url = "https://detail.1688.com/offer/404.html"
+        self.db.save_shop_offers(round_id, "A01", "https://shop.example/", "店铺A",
+                                 [(1, "404", url, "商品404", "")], 1)
+        offer = next(self.db.pending_offers(round_id, max_attempts=2))
+        page = self._gone_page()
+
+        with patch.object(browser_pw, "navigate_detail",
+                          return_value=detail_visit.OpenedDetail(
+                              page, target_url=offer["product_url"])):
+            pipeline._capture_one_pw(
+                self.db, crawler_cfg(raw_page_dir=Path(self.tmp.name) / "raw"),
+                MagicMock(), round_id, offer, MagicMock())
+
+        self.assertEqual(list(self.db.pending_offers(round_id, max_attempts=2)), [],
+                         "两次都 404 后不再算剩余工作，轮次可正常收尾")
+
+    def test_a_persistent_404_does_not_pause_the_round(self):
+        """两次 404 只是普通失败商品：轮次按既有口径完成，不是 RoundPauseRequired。"""
+        round_id = new_round(self.db)
+        shop_key, shop_url, shop_name = "A01", "https://shop.example/", "店铺A"
+        self.db.add_shop(round_id, shop_key, shop_url, shop_name)
+        offers = []
+        for index in range(1, 20):
+            offer_id = str(100 + index)
+            offers.append((index, offer_id,
+                           f"https://detail.1688.com/offer/{offer_id}.html",
+                           f"商品{offer_id}", ""))
+        offers.append((20, "404", "https://detail.1688.com/offer/404.html", "商品404", ""))
+        self.db.save_shop_offers(round_id, shop_key, shop_url, shop_name, offers, 1)
+        for _, offer_id, url, title, _ in offers[:-1]:
+            self.db.mark_skipped(round_id, shop_key, shop_url, shop_name,
+                                 offer_id, url, title)
+        offer = next(row for row in self.db.pending_offers(round_id, max_attempts=2)
+                     if row["offer_id"] == "404")
+        page = self._gone_page()
+
+        with patch.object(browser_pw, "navigate_detail",
+                          return_value=detail_visit.OpenedDetail(
+                              page, target_url=offer["product_url"])):
+            pipeline._capture_one_pw(
+                self.db, crawler_cfg(raw_page_dir=Path(self.tmp.name) / "raw"),
+                MagicMock(), round_id, offer, MagicMock())
+
+        shop_progress.mark_detail_complete(self.db, round_id, shop_key)
+        pipeline._finalize_round(self.db, crawler_cfg(), rounds.load(self.db, round_id))
+        self.assertEqual(rounds.load(self.db, round_id).reason,
+                         rounds.TerminalReason.COMPLETED,
+                         "单张 404 不构成停轮；失败率 1/20 在既有阈值内")
+
+    def test_a_404_offer_does_not_stop_the_next_offer_in_the_backfill_batch(self):
+        round_id = new_round(self.db)
+        offers = [self._offer_row("404"), self._offer_row("22")]
+        gone = self._gone_page()
+        good = readable_mock_page()
+        good.content.return_value = DETAIL_HTML
+
+        def navigate(page, product_url, emit=None):
+            if "/404.html" in product_url:
+                return detail_visit.OpenedDetail(gone, target_url=product_url)
+            good.url = product_url
+            return detail_visit.OpenedDetail(good, target_url=product_url)
+
+        with patch.object(browser_pw, "navigate_detail", side_effect=navigate), \
+             patch.object(detail, "extract_main_image", return_value=None):
+            processed = pipeline._capture_pending_offers(
+                self.db, crawler_cfg(raw_page_dir=Path(self.tmp.name) / "raw"),
+                MagicMock(), round_id, offers,
+                lambda offer: pipeline._capture_one_pw(
+                    self.db, crawler_cfg(raw_page_dir=Path(self.tmp.name) / "raw"),
+                    MagicMock(), round_id, offer, MagicMock()))
+
+        self.assertEqual(processed, 2)
+        rows = self.conn.execute(
+            "SELECT offer_id, page_status, attempt FROM snapshots WHERE round_id=? "
+            "ORDER BY id", (round_id,),
+        ).fetchall()
+        self.assertIn(("22", "成功", 1), [tuple(row) for row in rows])
+        self.assertIn(("404", "失败", 1), [tuple(row) for row in rows])
 
 
 if __name__ == "__main__":

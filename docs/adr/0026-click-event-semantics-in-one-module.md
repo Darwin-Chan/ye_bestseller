@@ -109,3 +109,12 @@
    且用可写的 `sqlite3.connect` 打开，手工跑一次会新建空库而不是读真库；`tools/analyze_delay.py`
    同病。`tools/check_orphans.py` 已经改对（从 `Config.from_file(...).db_file` 取路径 + `mode=ro`），
    照它改即可。
+
+
+## 2026-11-06 修订：第七种结果 `click_404`
+
+详情访问落到站点错误页 / 404 兜底页 / 带 notfound 的首页时，点击路径记 `click_404`
+（`ClickOutcome.UNAVAILABLE`）。它**有**商品编号（从冻结的 `target_url` 解析），所以
+`has_offer_id=True`，不进卡片口径的「点击未得商品」；失败由失败快照经 `failed_offers`
+计一次，理由与 `click_parse_error` 相同。分析工具按点击级口径把它计入失败分母并单列一列；
+轮次失败率仍按卡片口径不数它。其余六种结果、历史名与事件顺序不变。

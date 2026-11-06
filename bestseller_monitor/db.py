@@ -1995,8 +1995,8 @@ class Database:
         判定：
           - 成功：该卡片出现过 click_ok（抓到 SKU）或 click_skipped（成功跳过）。
           - 失败：该卡片仅出现过 click_no_popup / click_url_notoffer / click_deny。
-          - 不参与：click_parse_error（含旧名 click_parse_empty）——那张卡拿到了商品编号，
-            它的失败由失败快照经 `failed_offers` 计入，这里再算一次就是双计。
+          - 不参与：click_parse_error（含旧名 click_parse_empty）与 click_404——这两张卡
+            都拿到了商品编号，失败由失败快照经 `failed_offers` 计入，这里再算一次就是双计。
         用于把「点击失败但没拿到 offer_id」的卡片也计入整轮失败率，避免被静默丢弃、
         导致成功率被高估、『失败率>阈值即暂停』失效。
         """

@@ -19,8 +19,9 @@ class ClickOutcome(str, Enum):
     """一次点击的结果种类；取值就是写进 `event_log` 的事件名。
 
     `has_offer_id` 说明这次尝试有没有走到「认出了商品编号」那一步。它做成种类的属性而不是
-    一条独立字段：生产侧这六种事件里有没有编号由种类唯一决定（`click_deny` 即使知道编号也
-    不写 `offer_id` 列），留成独立字段只多一个可以互相矛盾的输入。
+    一条独立字段：生产侧这七种事件里有没有编号由种类唯一决定（`click_deny` 即使知道编号也
+    不写 `offer_id` 列），留成独立字段只多一个可以互相矛盾的输入。`click_404` 有编号：
+    它的失败由失败快照计入，不再按「点击未得商品」计一次。
     """
 
     SUBMITTED = "click_ok"              # 详情提交成功
@@ -29,6 +30,7 @@ class ClickOutcome(str, Enum):
     NOT_OPENED = "click_no_popup"       # 点击后既没弹窗也没跳详情
     NO_OFFER = "click_url_notoffer"     # 打开了，但 URL 不是商品页
     DENIED = "click_deny"               # 命中 deny 阶梯
+    UNAVAILABLE = "click_404"           # 详情页落到了站点错误页/错误首页，有商品编号
 
     @property
     def has_offer_id(self) -> bool:
@@ -37,6 +39,7 @@ class ClickOutcome(str, Enum):
 
 _REACHED_A_PRODUCT = frozenset({
     ClickOutcome.SUBMITTED, ClickOutcome.SKIPPED, ClickOutcome.UNREADABLE,
+    ClickOutcome.UNAVAILABLE,
 })
 
 # 历史名：`click_parse_empty` 在 `58c7b55`（2026-09-09）改成 `click_parse_error` 时，消费侧
@@ -120,9 +123,28 @@ def not_opened(card: CardRef) -> tuple[str, dict]:
     return ClickOutcome.NOT_OPENED.value, {"note": card.note}
 
 
-def no_offer(card: CardRef) -> tuple[str, dict]:
-    """详情打开了，但地址不是商品页。"""
-    return ClickOutcome.NO_OFFER.value, {"note": card.note}
+def no_offer(card: CardRef, *, why: str | None = None) -> tuple[str, dict]:
+    """详情打开了，但地址不是商品页。
+
+    `why` 是可选的原因标记（例如 `wrongpage`）：没有商品编号、也没有失败快照可写时，
+    这条备注是事后唯一能看出「为什么不是商品页」的地方。
+    """
+    suffix = f"&why={why}" if why else ""
+    return ClickOutcome.NO_OFFER.value, {"note": card.note + suffix}
+
+
+def unavailable(card: CardRef, offer_id: str, *, criterion: str | None = None,
+                raw: str | None = None) -> tuple[str, dict]:
+    """详情页落到了站点错误页/错误首页（目标网站 404/wrongpage 兜底页）。
+
+    有商品编号：这一次的失败由失败快照计入 `failed_offers`，不再按「点击未得商品」计。
+    `criterion` 是判据来源；`raw` 是原始页存档回指（ADR-0057）。
+    """
+    suffix = f"&criterion={criterion}" if criterion else ""
+    if raw:
+        suffix += f"&raw={raw}"
+    return ClickOutcome.UNAVAILABLE.value, {
+        "offer_id": offer_id, "note": _note(card, offer_id, suffix)}
 
 
 def denied(card: CardRef, step: int, terminal: str | None = None,
@@ -132,7 +154,7 @@ def denied(card: CardRef, step: int, terminal: str | None = None,
     `raw` 是这一命中留下的原始页存档路径（相对 `raw_page_dir`，可空）——deny 事件据此回指
     证据文件（ADR-0057）。
 
-    只有 deny 走 `phase="detail"`，其余五种都在 listing 阶段——这条差别原来散在
+    只有 deny 走 `phase="detail"`，其余六种都在 listing 阶段——这条差别原来散在
     调用点的 `phase=` 实参里，现在跟着事件名一起收在这里。
     """
     suffix = f"&n={step}" + (f"&{terminal}" if terminal else "")
@@ -212,5 +234,5 @@ _DENY_STEP_RE = re.compile(r"&n=(\d+)")
 _DENY_TERMINAL_RE = re.compile(r"&(round_abort|shop_skip|skip)")
 _RAW_RE = re.compile(r"&raw=([^&\s]+)")
 
-#: 只有 deny 落在详情阶段，其余五种点击事件都在列表阶段。
+#: 只有 deny 落在详情阶段，其余六种点击事件都在列表阶段。
 _DENY_PHASE = "detail"

@@ -7,7 +7,7 @@ import unittest
 
 from bestseller_monitor.click_events import (CardRef, ClickOutcome, SkipReason,
                                              classify, denied, no_offer, not_opened,
-                                             ok, skipped, unreadable)
+                                             ok, skipped, unavailable, unreadable)
 
 
 class CardRefTests(unittest.TestCase):
@@ -37,12 +37,15 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(ClickOutcome.NOT_OPENED.value, "click_no_popup")
         self.assertEqual(ClickOutcome.NO_OFFER.value, "click_url_notoffer")
         self.assertEqual(ClickOutcome.DENIED.value, "click_deny")
+        self.assertEqual(ClickOutcome.UNAVAILABLE.value, "click_404")
 
     def test_only_the_outcomes_that_reached_a_product_carry_an_offer_id(self):
         """deny 即使知道编号也不写 offer_id 列，所以有没有编号由种类唯一决定。"""
         self.assertTrue(ClickOutcome.SUBMITTED.has_offer_id)
         self.assertTrue(ClickOutcome.SKIPPED.has_offer_id)
         self.assertTrue(ClickOutcome.UNREADABLE.has_offer_id)
+        self.assertTrue(ClickOutcome.UNAVAILABLE.has_offer_id,
+                        "click_404 有编号：失败由失败快照计入，不按点击未得商品计")
         self.assertFalse(ClickOutcome.NOT_OPENED.has_offer_id)
         self.assertFalse(ClickOutcome.NO_OFFER.has_offer_id)
         self.assertFalse(ClickOutcome.DENIED.has_offer_id)
@@ -57,6 +60,7 @@ class ClassifyTests(unittest.TestCase):
             "click_no_popup": ClickOutcome.NOT_OPENED,
             "click_url_notoffer": ClickOutcome.NO_OFFER,
             "click_deny": ClickOutcome.DENIED,
+            "click_404": ClickOutcome.UNAVAILABLE,
         }
         for name, expected in cases.items():
             with self.subTest(event=name):
@@ -153,6 +157,28 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(event, "click_url_notoffer")
         self.assertEqual(payload, {"note": "page=1&idx=3"})
 
+    def test_a_not_a_product_page_can_say_why(self):
+        event, payload = no_offer(CardRef(page=1, index=3), why="wrongpage-url")
+
+        self.assertEqual(event, "click_url_notoffer")
+        self.assertEqual(payload["note"], "page=1&idx=3&why=wrongpage-url")
+        self.assertIs(classify(event, payload["note"]).outcome, ClickOutcome.NO_OFFER)
+
+    def test_an_unavailable_card_carries_its_offer_criterion_and_archive(self):
+        event, payload = unavailable(
+            CardRef(page=2, index=5), "9", criterion="wrongpage-url",
+            raw="round_7/9.html")
+
+        self.assertEqual(event, "click_404")
+        self.assertEqual(payload, {
+            "offer_id": "9",
+            "note": "page=2&idx=5&offer_id=9&criterion=wrongpage-url&raw=round_7/9.html"})
+        got = classify(event, payload["note"])
+        self.assertIs(got.outcome, ClickOutcome.UNAVAILABLE)
+        self.assertEqual(got.card, CardRef(page=2, index=5))
+        self.assertEqual(got.offer_id, "9")
+        self.assertEqual(got.raw_page, "round_7/9.html")
+
     def test_a_denied_card_records_its_step_on_the_ladder(self):
         event, first = denied(CardRef(page=1, index=0), 1)
         _, last = denied(CardRef(page=1, index=0), 3, terminal="skip")
@@ -179,6 +205,7 @@ class RecordTests(unittest.TestCase):
             not_opened(CardRef(page=2, index=5)),
             no_offer(CardRef(page=2, index=5)),
             denied(CardRef(page=2, index=5), 3, terminal="skip"),
+            unavailable(CardRef(page=2, index=5), "9", criterion="wrongpage-url"),
         ]
         for event, payload in pairs:
             with self.subTest(event=event):

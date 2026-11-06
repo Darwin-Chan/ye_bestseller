@@ -399,7 +399,10 @@ class FakeCard:
                  observation=None, denied: bool = False, opened: bool = True,
                  read_error: Exception | None = None,
                  content_values: list[str] | None = None,
-                 not_ready_reads: int = 0):
+                 not_ready_reads: int = 0,
+                 target_url: str | None = None, page_url: str | None = None,
+                 page_title: str = "", page_business: bool = True,
+                 page_html: str | None = None, page_states=None):
         from bestseller_monitor import detail
 
         self._title = title
@@ -414,6 +417,13 @@ class FakeCard:
         self._read_error = read_error
         self._content_values = iter(content_values) if content_values is not None else None
         self._not_ready_reads = not_ready_reads
+        # 页面实际落到哪里（404/wrongpage 时与卡片的商品地址不同）与冻结的访问意图。
+        self._target_url = target_url
+        self._page_url = page_url
+        self._page_title = page_title
+        self._page_business = page_business
+        self._page_html = page_html
+        self._page_states = page_states
         self.card_ref = CardRef(page=0, index=0)   # 由 adapter 按当前页号填
         self.opens = 0
         self.closes = 0
@@ -450,10 +460,13 @@ class FakeCard:
             return ('<script>{"skuInfoMap":{"A":{"skuId":"A",'
                     '"name":"默认","price":1,"canBookCount":3}}}</script>')
 
-        page = FakePage(self.DENY_URL if self._denied else self.url,
-                        body="正常商品详情", not_ready_reads=self._not_ready_reads)
+        page = FakePage(self._page_url or (self.DENY_URL if self._denied else self.url),
+                        body="正常商品详情", not_ready_reads=self._not_ready_reads,
+                        title=self._page_title, business=self._page_business,
+                        html=self._page_html or "<html></html>",
+                        states=self._page_states)
         page.content = content
-        return detail_visit.OpenedDetail(page)
+        return detail_visit.OpenedDetail(page, target_url=self._target_url)
 
     def close(self) -> None:
         self.closes += 1

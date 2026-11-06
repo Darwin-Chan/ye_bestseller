@@ -82,6 +82,21 @@ class AnalyzeClickTests(unittest.TestCase):
         self.assertAlmostEqual(res[0]["success_rate"], 0.5)
         conn.close()
 
+    def test_a_click_404_counts_as_a_failure_in_the_rate(self):
+        """详情页不可用是点击级失败：进分母、进输出表，不再静默消失。"""
+        conn = _mem_conn()
+        _add(conn, "A", "click_ok")
+        _add(conn, "A", "click_404")
+
+        res = ac.compute(ac.load_click_rows(conn, round_id=4))
+
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["click_404"], 1)
+        self.assertEqual(res[0]["attempted"], 2)
+        self.assertAlmostEqual(res[0]["success_rate"], 0.5)
+        self.assertIn("不可用", ac.render(res))
+        conn.close()
+
     def test_empty(self):
         conn = _mem_conn()
         res = ac.compute(ac.load_click_rows(conn, round_id=1))

@@ -679,7 +679,7 @@ class PageEvidenceMetadataTests(unittest.TestCase):
     PRODUCT = "https://detail.1688.com/offer/11.html"
 
     def test_an_unknown_page_carries_the_judged_facts(self):
-        page = FakePage(self.PRODUCT, business=False, title="404-阿里巴巴",
+        page = FakePage(self.PRODUCT, business=False, title="某个商品页",
                         ready_state="complete", body="页面不存在")
         with self.assertRaises(guard.PageEvidenceUnavailable) as raised:
             guard.intervention_kind(page)
@@ -688,7 +688,7 @@ class PageEvidenceMetadataTests(unittest.TestCase):
         self.assertEqual(str(exc), "页面上下文未知，不能确认业务页面可用")
         self.assertEqual(exc.reason, guard.PAGE_EVIDENCE_CONTEXT_UNKNOWN)
         self.assertEqual(exc.url, self.PRODUCT)
-        self.assertEqual(exc.title, "404-阿里巴巴")
+        self.assertEqual(exc.title, "某个商品页")
         self.assertEqual(exc.ready_state, "complete")
 
     def test_a_not_loaded_page_carries_the_not_loaded_reason(self):
@@ -708,6 +708,75 @@ class PageEvidenceMetadataTests(unittest.TestCase):
 
         self.assertEqual(str(raised.exception), "页面证据读取失败，不能确认业务状态")
         self.assertEqual(raised.exception.reason, guard.PAGE_EVIDENCE_UNREADABLE)
+
+
+class DetailPageUnavailableTests(unittest.TestCase):
+    """详情访问上下文里的 404/wrongpage 判据：确定性「详情页不可用」，不是未知页。"""
+
+    PRODUCT = "https://detail.1688.com/offer/11.html"
+    WRONG = "https://page.1688.com/shtml/static/wrongpage.html"
+    HOME = "https://www.1688.com/?spm=a260k.24848612.notfound&theme=index"
+
+    def assert_gone(self, page, criterion):
+        with self.assertRaises(guard.DetailPageUnavailable) as raised:
+            guard.intervention_detail(page, detail_visit=True)
+        exc = raised.exception
+        self.assertEqual(exc.criterion, criterion)
+        self.assertEqual(exc.url, page.url)
+        self.assertEqual(exc.title, page.title)
+        self.assertEqual(exc.ready_state, page.ready_state)
+        self.assertNotIsInstance(exc, guard.RoundPauseRequired)
+
+    def test_a_wrongpage_url_is_detail_page_unavailable(self):
+        page = FakePage(self.WRONG, business=False, title="404-阿里巴巴",
+                        body="页面不存在")
+        self.assert_gone(page, guard.DETAIL_UNAVAILABLE_WRONGPAGE)
+
+    def test_a_404_title_is_detail_page_unavailable(self):
+        page = FakePage(self.PRODUCT, business=False, title="404-阿里巴巴",
+                        body="页面不存在")
+        self.assert_gone(page, guard.DETAIL_UNAVAILABLE_404_TITLE)
+
+    def test_the_notfound_home_is_the_late_form(self):
+        page = FakePage(self.HOME, business=False, title="阿里1688首页", body="首页")
+        self.assert_gone(page, guard.DETAIL_UNAVAILABLE_NOTFOUND_HOME)
+
+    def test_the_title_fallback_tolerates_spacing_and_full_width_dash(self):
+        page = FakePage(self.PRODUCT, business=False, title=" 404－阿里巴巴 ",
+                        body="页面不存在")
+        self.assert_gone(page, guard.DETAIL_UNAVAILABLE_404_TITLE)
+
+    def test_without_the_detail_context_the_old_unknown_raise_stays(self):
+        for url, title in ((self.WRONG, "404-阿里巴巴"), (self.HOME, "阿里1688首页")):
+            with self.subTest(url=url):
+                page = FakePage(url, business=False, title=title, body="页面不存在")
+                with self.assertRaises(guard.PageEvidenceUnavailable):
+                    guard.intervention_detail(page)
+
+    def test_a_genuinely_unknown_detail_page_still_raises_page_evidence(self):
+        page = FakePage(self.PRODUCT, business=False, title="某个商品页", body="正文")
+        with self.assertRaises(guard.PageEvidenceUnavailable):
+            guard.intervention_detail(page, detail_visit=True)
+
+    def test_a_business_detail_page_is_usable(self):
+        page = FakePage(self.PRODUCT)
+        self.assertIsNone(guard.intervention_detail(page, detail_visit=True))
+        self.assertIsNone(guard.intervention_kind(page, detail_visit=True))
+
+    def test_the_wrongpage_url_wins_even_if_a_business_marker_is_visible(self):
+        """URL/标题是强信号：页面上偶然有业务标记也不改判。"""
+        page = FakePage(self.WRONG, business=True, title="404-阿里巴巴", body="页面不存在")
+        self.assert_gone(page, guard.DETAIL_UNAVAILABLE_WRONGPAGE)
+
+    def test_intervention_wins_over_the_unavailable_classification(self):
+        page = FakePage(self.WRONG, title="404-阿里巴巴", body="请按住滑块")
+        found = guard.intervention_detail(page, detail_visit=True)
+        self.assertEqual(found.kind, "滑块")
+
+    def test_ready_detail_page_uses_the_detail_context(self):
+        page = FakePage(self.WRONG, business=False, title="404-阿里巴巴", body="页面不存在")
+        with self.assertRaises(guard.DetailPageUnavailable):
+            guard.ready_detail_page(page, crawler_cfg())
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import TYPE_CHECKING
 from dataclasses import dataclass
@@ -50,6 +51,30 @@ class PageEvidenceUnavailable(RoundPauseRequired):
                  ready_state: str | None = None):
         super().__init__(message)
         self.reason = reason
+        self.url = url
+        self.title = title
+        self.ready_state = ready_state
+
+
+# 详情页不可用的三种判据来源：站点错误页 URL、404 标题、带 notfound 的首页。
+# 取值只用于事后留证与区分，不参与判定。
+DETAIL_UNAVAILABLE_WRONGPAGE = "wrongpage-url"
+DETAIL_UNAVAILABLE_404_TITLE = "404-title"
+DETAIL_UNAVAILABLE_NOTFOUND_HOME = "notfound-home"
+
+
+class DetailPageUnavailable(Exception):
+    """详情访问落到了站点的错误页/错误首页：这一次导航拿不到商品页。
+
+    它不是 `RoundPauseRequired`：详情访问 seam 会把它翻成按卡片处理的结果，轮次继续。
+    它也不是 `PageEvidenceUnavailable`：页面读到了、也认出来了，只是不是商品页——
+    不证明商品已下架，也不证明账号被限流。
+    """
+
+    def __init__(self, criterion: str, *, url: str | None = None,
+                 title: str | None = None, ready_state: str | None = None):
+        super().__init__(criterion)
+        self.criterion = criterion
         self.url = url
         self.title = title
         self.ready_state = ready_state
@@ -227,8 +252,8 @@ def captcha_visible(page, *, strict: bool = False) -> bool:
 class _PageEvidence:
     """页面上的证据：地址、正文、可见验证容器，以及判读时的 title / readyState。
 
-    `title` 与 `ready_state` 只随异常交出去供事后留证，判据不读它们（`identity_page`
-    仍只由 title 正则与 `validateParams` 表单决定，见 `_page_evidence`）。
+    `title` 参与身份页与 404 判据（`identity_page` 由 title 正则与 `validateParams`
+    表单决定；`_detail_page_unavailable` 读它），`ready_state` 只随异常/结果交出去留证。
     """
 
     url: str
@@ -251,7 +276,8 @@ def _page_evidence(page) -> _PageEvidence:
     的 iframe 里、顶层看不见），正常详情页曾被判「页面上下文未知」停轮；回归见
     `tests/fixtures/offer-detail-gallery.html`。
 
-    `title` / `readyState` 在同一次 DOM 读取里带出，只随异常交出去留证；判据不读它们。
+    `title` / `readyState` 在同一次 DOM 读取里带出：`title` 供身份页与 404 判据使用，
+    `readyState` 只随异常/结果交出去留证。
     """
     context = None
     url = None
@@ -360,15 +386,52 @@ def _intervention_of(evidence: _PageEvidence) -> str | None:
     return found.kind if found else None
 
 
-def intervention_detail(page) -> Intervention | None:
+# 404 标题的兜底判据：允许空白与半角/全角短横线；正文文案不可靠（i18n），不读正文。
+_GONE_TITLE_RE = re.compile(r"^404\s*[-－—]\s*阿里巴巴$")
+
+
+def _detail_page_unavailable(evidence: _PageEvidence) -> str | None:
+    """这页是不是站点的「详情页不可用」形态；纯函数，只看地址与标题。
+
+    主判据是 wrongpage URL；标题「404-阿里巴巴」是跳转前/变体时的兜底；带 notfound 的
+    目标网站首页是晚到形态（第一次探针被卡住、错过 2.5 秒停留窗口时的最后证据）。
+    判据不看正文，也不要求 `business_page` 为假：URL/标题是强信号。
+    """
+    try:
+        parts = urlsplit(evidence.url or "")
+    except ValueError:
+        parts = None
+    host = (parts.hostname or "").lower() if parts is not None else ""
+    path = parts.path if parts is not None else ""
+    query = parts.query if parts is not None else ""
+    if host == "page.1688.com" and "/shtml/static/wrongpage.html" in path:
+        return DETAIL_UNAVAILABLE_WRONGPAGE
+    if _GONE_TITLE_RE.match((evidence.title or "").strip()):
+        return DETAIL_UNAVAILABLE_404_TITLE
+    if host == "www.1688.com" and path in ("", "/") and "notfound" in query.lower():
+        return DETAIL_UNAVAILABLE_NOTFOUND_HOME
+    return None
+
+
+def intervention_detail(page, *, detail_visit: bool = False) -> Intervention | None:
     """判定 + 判据来源：与 `intervention_kind` 同一份证据、同一次判读。
 
     要「事后能核对」的调用方走这一条——`kind` 与 `criterion` 一起交出来；只要类型的调用方
     走 `intervention_kind`。同一页不许两个入口各来一次：那就是把同一页读两遍，也正是
     ADR-0030 要收掉的那种「两套读法」。
+
+    `detail_visit=True` 时，在「未知页」之前先认 404/wrongpage：那是一个确定性的
+    「详情页不可用」（`DetailPageUnavailable`），由详情访问 seam 按卡片处理，不再停整轮。
+    榜单首屏与诊断工具不传这个开关，行为保持原样。
     """
     evidence = _page_evidence(page)
     found = _intervention_detail(evidence)
+    if found is None and detail_visit:
+        criterion = _detail_page_unavailable(evidence)
+        if criterion is not None:
+            raise DetailPageUnavailable(
+                criterion, url=evidence.url, title=evidence.title,
+                ready_state=evidence.ready_state)
     if found is None and (evidence.identity_page or not evidence.business_page):
         raise PageEvidenceUnavailable(
             "页面上下文未知，不能确认业务页面可用",
@@ -377,7 +440,7 @@ def intervention_detail(page) -> Intervention | None:
     return found
 
 
-def intervention_kind(page) -> str | None:
+def intervention_kind(page, *, detail_visit: bool = False) -> str | None:
     """判定是否需要人工介入。仅看验证据信号，绝不因“没有商品”误判。
 
     证据只有页面上的三样：地址、正文、可见验证容器。响应流里那份 punish 信号曾经也占一个
@@ -386,7 +449,7 @@ def intervention_kind(page) -> str | None:
     判据只有这一份：`resolved` 是它的另一种读法，不再自己认一遍证据（ADR-0030）。
     需要判据来源的调用方用 `intervention_detail`，不要两个都调。
     """
-    found = intervention_detail(page)
+    found = intervention_detail(page, detail_visit=detail_visit)
     return found.kind if found else None
 
 
@@ -439,7 +502,7 @@ def ready_detail_page(page, cfg: Config, *, emit=None,
                     f"店铺 {shop_key} {cfg.deny_window_minutes} 分钟内"
                     f" deny≥{cfg.deny_shop_limit}")
         return True
-    found = intervention_detail(page)
+    found = intervention_detail(page, detail_visit=True)
     if found:
         wait_for_resolution(page, cfg.human_pause_minutes, emit=emit,
                             verification_type=vtype(found.kind),

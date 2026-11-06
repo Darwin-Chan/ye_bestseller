@@ -65,3 +65,14 @@ deny 账目、退避、阈值、重试次数、事件口径、失败记录、数
 本 ADR 的实现需要覆盖取得、初次 guard、可读等待、晚到 deny、晚到人工介入、当前页面读取失败、证据成功和证据失败。点击路径与补采路径只增加契约测试，锁定事件顺序、deny 后果、重试、页面关闭以及到 `Observation` / `CaptureResult` 的映射。
 
 本 ADR 不改变 deny 阶梯、重试次数、详情预算、事件名称、数据库提交、详情观测规则或页面关闭责任。
+
+
+## 2026-11-06 修订：`UnavailableVisit`
+
+`begin_detail_visit()` 增加一种访问结果 `UnavailableVisit`（与 `NotOpenedVisit` /
+`ReadFailedVisit` / `DeniedVisit` / `ReadyDetailVisit` 并列）：详情访问落到了站点错误页 /
+404 兜底页 / 带 notfound 的首页。它携带 `criterion`、冻结的 `target_url`、从中解析的
+`offer_id`、判读时的 `url` / `title` / `ready_state`，以及看见那一刻的有界读取 `html`；
+`observe()` 交回 `detail.Observation` 的 `UNAVAILABLE` 失败（供补采的尝试额度消费）。
+它不进入 deny 结果，也不改变页面关闭责任：点击路径仍由 `_ingest` 关闭弹窗，补采仍由
+导航侧负责页面。
