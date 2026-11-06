@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>畅销品监控 · 确认同款原型</title>
+<link rel="stylesheet" href="../../docs/design/confirmation-prototype/confirmation.css">
+</head>
+<body>
+<header><h1>畅销品监控</h1><span>销量分析</span><div class="header-actions"><label>样本 <select id="scenario" aria-label="样本场景"><option value="density">大组密度 · 4 个候选集合</option><option value="scale">真实分组 · 406 个子层</option></select></label><button data-action="source">样本与来源</button><span class="muted">交互原型</span></div></header>
+<nav class="steps" aria-label="分析步骤"><div class="step done"><span class="dot">1</span><span>选择区间</span></div><div class="step active" aria-current="step"><span class="dot">2</span><span>确认同款</span></div><div class="step"><span class="dot">3</span><span>分析结果</span></div></nav>
+<main id="app"></main><div id="modalRoot"></div><div id="toastRoot" role="status" aria-live="polite"></div>
+<script src="bestseller-analysis.prototype.data.js"></script>
+<script src="../../docs/design/confirmation-prototype/confirmation.js"></script>
+</body>
+</html>
