@@ -275,7 +275,8 @@ class SkuRankingBrowserTests(unittest.TestCase):
         expect(zrow.locator("img")).to_have_count(1)
         expect(zrow).to_contain_text("SKU 专图")
         second=self.page.locator("#ranking > details").nth(1)
-        expect(second.locator("summary").first).to_contain_text("同次商品主图代填")
+        expect(second.locator("summary").first).to_contain_text("SKU 专图")
+        expect(second.locator("summary").first).not_to_contain_text("同次商品主图代填")
         expect(second.locator("summary").first).not_to_contain_text("原始名称")
         self.page.context.route("https://offer.test/**",lambda route:route.fulfill(status=200,body="source"))
         with self.page.expect_popup() as popup:
@@ -294,7 +295,8 @@ class SkuRankingBrowserTests(unittest.TestCase):
         offline_row.locator("summary").first.click()
         expect(offline_row.locator('[data-sku-id="z"] img')).to_have_count(1)
         self.assertEqual(zrow.locator("img").get_attribute("src"),offline_row.locator('[data-sku-id="z"] img').get_attribute("src"))
-        expect(offline.locator(".rank").nth(1).locator("summary").first).to_contain_text("同次商品主图代填")
+        expect(offline.locator(".rank").nth(1).locator("summary").first).to_contain_text("SKU 专图")
+        expect(offline.locator(".rank").nth(1).locator("summary").first).not_to_contain_text("同次商品主图代填")
         self.assertEqual("https://offer.test/11",offline_row.locator("summary").first.locator("a").get_attribute("href"))
         self.retain("images",report,offline)
 

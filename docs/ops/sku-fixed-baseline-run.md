@@ -59,7 +59,7 @@ manifest 为 UTF-8 JSON，顶层结构如下（占位符不是可运行数据）
 | single_sku / name_source | true、false 或 null；null 必须有 evidence_note，不因候选集大小推断单规格 |
 | matching_input | `{product_name, sku_name}`；single_sku=true 时 sku_name 为空，否则用原始 SKU 名 |
 | observed_at / observed_date | 真实观测时间及中国时区日期；有图必须有精确 observed_at；日期相符且不得晚于 analysis.end |
-| image_hash / image_source / image_error | 实际 SHA256；有图来源为 sku 或 product_main_same_observation；缺图须明确原因 |
+| image_hash / image_source / image_error | 实际 SHA256；有图来源为 sku 或 product_main_same_observation；若 `single_sku=true`，后者在页面展示上等同 SKU 专图，但不得改写来源；缺图须明确原因 |
 | asset_path | 有图时提供，相对 manifest 或绝对路径；工具读取字节、核对 SHA256 和图片格式 |
 | evidence_version | 按当前生产 code_evidence 后再调用 sku_matching.evidence_version 计算并核对 |
 | provenance / evidence_note | 来源引用；局限和未知信息如实保留 |

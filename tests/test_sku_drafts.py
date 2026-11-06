@@ -173,6 +173,13 @@ class SkuDraftTests(unittest.TestCase):
         self.assertEqual('详情真实标题',member['matching_input']['product_name'])
         self.assertEqual('product_main_same_observation',member['image_source'])
 
+    def test_single_sku_product_main_image_is_sku_equivalent_for_display(self):
+        self.observe('2026-09-14', [dict(sku_id='single', sku_name='单规格', sku_stock=80)],
+                     title='单规格商品', offer='single', image=product_picture('red'))
+        member=self.service.start('2026-09-07','2026-09-14')['members'][0]
+        self.assertTrue(member['single_sku'])
+        self.assertEqual('product_main_same_observation',member['image_source'])
+
     def test_missing_platform_identity_is_exposed_instead_of_claimed_as_platform_id(self):
         from bestseller_monitor.parse import extract_skus_from_html
         rows=extract_skus_from_html('<script>var x={"skuInfoMap":{"红色":{"canBookCount":20,"specAttrs":"红色"}}};</script>')
@@ -342,6 +349,18 @@ class SkuDraftBrowserTests(unittest.TestCase):
         expect(self.page.locator('.sku-evidence-card')).to_have_count(1)
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('原始 SKU #A#')
         expect(self.page.locator('#results')).to_be_hidden()
+
+    def test_single_sku_main_image_has_no_non_sku_limitation_label(self):
+        from playwright.sync_api import expect
+        self.observe('2026-09-14', [dict(sku_id='single', sku_name='单规格', sku_stock=80)],
+                     title='单规格主图', offer='single', image=product_picture('red'))
+        self.begin()
+        button=self.page.locator('#products [data-sku-group]').filter(has_text='单规格主图')
+        expect(button).to_have_count(1)
+        button.click()
+        card=self.page.locator('[data-sku="single"]')
+        expect(card).to_contain_text('单 SKU：是')
+        expect(card).not_to_contain_text('同次商品主图，非 SKU 专属图')
 
     def test_sku_paging_selection_and_http_restart_restore_frozen_evidence(self):
         from playwright.sync_api import expect
