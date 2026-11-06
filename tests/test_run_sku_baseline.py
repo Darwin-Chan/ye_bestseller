@@ -1,7 +1,12 @@
 """Offline integration tests for the independent SKU research entry point."""
 import copy
+import io
 import json
 import tempfile
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.request import Request
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -163,6 +168,79 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
         self.assertEqual(second['http_calls'], 2)
         self.assertEqual(second['complete_sets'], 0)
 
+    def test_supplier_reconciliation_requires_explicit_recovery_and_retries_only_missing_task(self):
+        source = self.manifest([self.image_member('1'), self.image_member('2')])
+        responses = self.fixtures([
+            dict(interrupt=True),
+            dict(value=dict(same=True, confidence=.95, reason='same after recovery')),
+        ])
+        first = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+                           pricing=self.prices(), max_calls=10, budget='1')
+        self.assertEqual(first['pause_reason'], 'request_requires_reconciliation')
+        rows = json.loads((self.root / 'run' / 'requests.json').read_text(encoding='utf-8'))
+        unknown = rows[-1]
+        self.assertEqual(unknown['state'], 'uncertain')
+        with self.assertRaisesRegex(ValueError, 'explicit recovery'):
+            runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+                       pricing=self.prices(), max_calls=10, budget='1', resume=True,
+                       reconcile_request=unknown['id'], reconcile_digest=unknown['request_digest'],
+                       supplier_requests=3, supplier_tokens=1000, supplier_bill='0.45',
+                       supplier_currency='TEST')
+        paused = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+                            pricing=self.prices(), max_calls=10, budget='1', resume=True)
+        self.assertEqual(paused['pause_reason'], 'recovery_authorization_required')
+        recovered = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+                               pricing=self.prices(), max_calls=10, budget='1', resume=True,
+                               recover_uncertain=True, reconcile_request=unknown['id'],
+                               reconcile_digest=unknown['request_digest'], supplier_requests=3,
+                               supplier_tokens=1000, supplier_bill='0.45', supplier_currency='TEST')
+        self.assertEqual(recovered['complete_sets'], 1)
+        self.assertEqual(recovered['http_calls'], 3)
+        self.assertEqual(recovered['supplier_bill'], '0.45')
+        self.assertEqual(recovered['supplier_bill_status'], 'reconciled_snapshot')
+        rows = json.loads((self.root / 'run' / 'requests.json').read_text(encoding='utf-8'))
+        self.assertEqual(rows[1]['state'], 'reconciled_unknown')
+        self.assertEqual(rows[1]['tokens']['total_tokens'], None)
+        self.assertEqual(rows[2]['state'], 'response')
+
+    def test_supplier_reconciliation_rejects_digest_mismatch_without_mutation(self):
+        source = self.manifest([self.image_member('1'), self.image_member('2')])
+        responses = self.fixtures([dict(interrupt=True)])
+        runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses)
+        request_path = self.root / 'run' / 'requests.json'
+        before = request_path.read_bytes()
+        rows = json.loads(before.decode('utf-8'))
+        unknown = rows[-1]
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+                       resume=True, recover_uncertain=True, reconcile_request=unknown['id'],
+                       reconcile_digest='wrong', supplier_requests=3, supplier_tokens=1000,
+                       supplier_bill='0.45', supplier_currency='TEST')
+        self.assertEqual(request_path.read_bytes(), before)
+        self.assertFalse((self.root / 'run' / 'supplier-reconciliation.json').exists())
+
+    def test_supplier_not_billed_allows_aggregate_below_local_row_count(self):
+        source = self.manifest([self.image_member('1'), self.image_member('2')])
+        responses = self.fixtures([dict(interrupt=True)])
+        runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+                   pricing=self.prices(), max_calls=10, budget='1')
+        request_path = self.root / 'run' / 'requests.json'
+        rows = json.loads(request_path.read_text(encoding='utf-8'))
+        unknown = rows[-1]
+        result = runner.run(
+            source, self.config, self.root / 'run', mode='offline', fixtures=responses,
+            pricing=self.prices(), max_calls=10, budget='1', resume=True,
+            recover_uncertain=True, reconcile_request=unknown['id'],
+            reconcile_digest=unknown['request_digest'], supplier_requests=1,
+            supplier_tokens=0, supplier_bill='0', supplier_currency='TEST',
+            supplier_bill_status='supplier_not_billed',
+        )
+        self.assertGreater(result['http_calls'], 1)
+        self.assertEqual(result['supplier_bill_status'], 'reconciled_snapshot')
+        reconciled = next(row for row in json.loads(request_path.read_text(encoding='utf-8'))
+                          if row['id'] == unknown['id'])
+        self.assertEqual(reconciled['state'], 'reconciled_unknown')
+
     def test_missing_usage_stays_unknown_and_blocks_next_request_when_priced(self):
         source = self.manifest([self.image_member('1'), self.image_member('2')])
         responses = self.fixtures([], usage={})
@@ -172,6 +250,113 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
         self.assertIsNone(report['estimated_cost'])
         self.assertEqual(report['tokens']['prompt_tokens'], dict(known=0, unknown_requests=1))
         self.assertEqual(report['pause_reason'], 'usage_or_cost_unknown')
+
+    def test_transport_diagnostics_preserve_http_error_without_provider_body(self):
+        from tools.sku_baseline_transport import RequestLedger
+
+        ledger = RequestLedger(self.root / 'run')
+        ledger.set_id = 'set-http'
+        ledger.kind = 'judgment'
+        ledger.task = dict(branch='judgment', key='task-http')
+        request = Request('https://offline.invalid/v1/chat/completions',
+                          json.dumps({'model': 'frozen-test-model'}).encode('utf-8'))
+        error = HTTPError(request.full_url, 429, 'provider secret body', {}, io.BytesIO(b'provider secret body'))
+        with self.assertRaises(HTTPError):
+            ledger.send(lambda *_args, **_kwargs: (_ for _ in ()).throw(error), request, 30)
+
+        row = json.loads((self.root / 'run' / 'requests.json').read_text(encoding='utf-8'))[0]
+        self.assertEqual(row['state'], 'uncertain')
+        self.assertEqual(row['transport_stage'], 'open')
+        self.assertEqual(row['http_status'], 429)
+        self.assertEqual(row['exception_code'], 429)
+        self.assertEqual(row['exception_type'], 'urllib.error.HTTPError')
+        self.assertNotIn('provider secret', json.dumps(row))
+
+    def test_transport_diagnostics_distinguish_response_read_failure(self):
+        from tools.sku_baseline_transport import RequestLedger
+
+        class BrokenResponse:
+            status = 503
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _size):
+                raise OSError('Bearer provider-secret')
+
+        ledger = RequestLedger(self.root / 'run')
+        ledger.set_id = 'set-read'
+        ledger.kind = 'recommendation'
+        request = Request('https://offline.invalid/v1/chat/completions',
+                          json.dumps({'model': 'frozen-test-model'}).encode('utf-8'))
+        with self.assertRaises(OSError):
+            ledger.send(lambda *_args, **_kwargs: BrokenResponse(), request, 30)
+
+        row = json.loads((self.root / 'run' / 'requests.json').read_text(encoding='utf-8'))[0]
+        self.assertEqual(row['transport_stage'], 'read')
+        self.assertEqual(row['http_status'], 503)
+        self.assertIsNone(row['exception_code'])
+        self.assertEqual(row['exception_type'], 'builtins.OSError')
+        self.assertNotIn('provider-secret', json.dumps(row))
+
+    def test_concurrent_requests_keep_context_and_json_ledger_valid(self):
+        from tools.sku_baseline_transport import RequestLedger
+
+        ledger = RequestLedger(self.root / 'run', max_calls=2)
+        barrier = threading.Barrier(2)
+        request = Request('https://offline.invalid/v1/chat/completions',
+                          json.dumps({'model': 'frozen-test-model'}).encode('utf-8'))
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _size):
+                return b'{"usage": {}}'
+
+        def send(set_id, kind, task_key):
+            ledger.set_id = set_id
+            ledger.kind = kind
+            ledger.task = dict(branch=kind, key=task_key)
+            barrier.wait()
+            ledger.send(lambda *_args, **_kwargs: (time.sleep(0.01), Response())[1], request, 30)
+
+        threads = [threading.Thread(target=send, args=('set-a', 'judgment', 'task-a')),
+                   threading.Thread(target=send, args=('set-b', 'recommendation', 'task-b'))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        rows = json.loads((self.root / 'run' / 'requests.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({(row['set_id'], row['kind'], row['task']['key']) for row in rows},
+                         {('set-a', 'judgment', 'task-a'), ('set-b', 'recommendation', 'task-b')})
+
+    def test_production_judgment_workers_inherit_baseline_context(self):
+        source = self.manifest([self.image_member(str(i)) for i in range(4)])
+        responses = self.fixtures([
+            dict(value=dict(same=True, confidence=.95, reason='same object'))
+            for _ in range(6)
+        ])
+
+        report = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses)
+
+        self.assertEqual(report['http_calls'], 7)  # visual challenge + six judgment pairs
+        rows = json.loads((self.root / 'run' / 'requests.json').read_text(encoding='utf-8'))
+        judgments = [row for row in rows if row['kind'] == 'judgment']
+        self.assertEqual(len(judgments), 6)
+        self.assertTrue(all(row['set_id'] == 'set-1' for row in judgments))
+        self.assertTrue(all(row['task'] and row['task']['branch'] == 'judgment' for row in judgments))
+        self.assertTrue(all(row['task']['key'] for row in judgments))
 
 
     def test_budget_reserve_pauses_before_any_http(self):

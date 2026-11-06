@@ -25,7 +25,8 @@ from bestseller_monitor.matching import ImageJudge, digest, scored_pairs
 from bestseller_monitor.sku_grouping import identity
 from tools.sku_baseline_io import (load_input, load_config, make_config, now, read_json,
                                    safe_id, save_json, snapshot_for, source_version)
-from tools.sku_baseline_transport import RequestLedger, run_lock, validate_pricing
+from tools.sku_baseline_transport import (RequestLedger, _reconciliation_records,
+                                           reconcile_unknown, run_lock, validate_pricing)
 
 
 def coverage(snapshot, config):
@@ -102,6 +103,11 @@ def write_reports(output, data, results, ledger, elapsed, mode):
                   reported_members=len(rows), reported_sets=len(results),
                   complete_sets=sum(r['complete'] for r in results), strata=dict(strata),
                   elapsed_seconds=elapsed, **ledger.summary())
+    reconciliation_records = _reconciliation_records(output)
+    latest_reconciliation = reconciliation_records[-1] if reconciliation_records else {}
+    report.update(supplier_reconciliation=ledger.reconciliation,
+                  supplier_bill=latest_reconciliation.get('supplier', {}).get('cost'),
+                  supplier_bill_status=('reconciled_snapshot' if reconciliation_records else 'unknown'))
     save_json(output / 'report.json', report)
     return report
 
@@ -132,6 +138,25 @@ def limits(mode, data, frozen, options):
     return pricing, max_calls, budget
 
 
+def recovery_resume_compatible(saved, data, inputs, frozen_config, code, mode,
+                               fixtures, pricing, max_calls, budget):
+    """Allow only the narrow runner/ledger patch needed to recover this run."""
+    if saved.get('input') != data or saved.get('inputs') != inputs or saved.get('config') != frozen_config:
+        return False
+    if saved.get('mode') != mode or saved.get('pricing') != pricing:
+        return False
+    if saved.get('max_calls') != max_calls or saved.get('budget') != budget:
+        return False
+    if saved.get('code', {}).get('files') is None:
+        return False
+    allowed = {'tools/run_sku_baseline.py', 'tools/sku_baseline_transport.py'}
+    old_files = saved['code']['files']
+    current_files = code['files']
+    if set(old_files) != set(current_files):
+        return False
+    return all(old_files[name] == current_files[name] for name in old_files if name not in allowed)
+
+
 def run(manifest, config, output, *, mode='precheck', fixtures=None, resume=False, **options):
     if mode not in ('precheck', 'offline', 'live'):
         raise ValueError('unknown mode')
@@ -143,16 +168,43 @@ def run(manifest, config, output, *, mode='precheck', fixtures=None, resume=Fals
         raise ValueError('fixtures are only valid in offline mode')
     fixture_data = read_json(fixtures) if fixtures else None
     pricing, max_calls, budget = limits(mode, data, frozen, options)
+    recovery_fields = ('reconcile_request', 'reconcile_digest', 'supplier_requests',
+                       'supplier_tokens', 'supplier_bill', 'supplier_currency')
+    supplied_reconciliation = [options.get(name) is not None for name in recovery_fields]
+    if any(supplied_reconciliation) and not all(supplied_reconciliation):
+        raise ValueError('supplier reconciliation requires all reconciliation fields')
+    if any(supplied_reconciliation) and not resume:
+        raise ValueError('supplier reconciliation requires --resume')
+    if options.get('recover_uncertain') and not resume:
+        raise ValueError('recovery requires --resume')
     code = source_version()
     fingerprint = digest(dict(inputs=inputs, config=frozen, source=code['source_digest'], mode=mode,
                               fixtures=fixture_data, pricing=pricing, max_calls=max_calls, budget=str(budget)))
     output = Path(output).resolve()
     if resume:
-        if not output.is_dir() or read_json(output / 'frozen.json')['fingerprint'] != fingerprint:
+        if not output.is_dir():
+            raise ValueError('resume fingerprint mismatch: input/config/source/limits/fixtures changed')
+        saved = read_json(output / 'frozen.json')
+        if saved['fingerprint'] != fingerprint and not (
+                options.get('recover_uncertain') and
+                recovery_resume_compatible(saved, data, inputs, frozen, code, mode,
+                                           fixture_data, pricing, max_calls, budget)):
             raise ValueError('resume fingerprint mismatch: input/config/source/limits/fixtures changed')
     else:
         output.mkdir(parents=True, exist_ok=False)
     with run_lock(output):
+        if supplied_reconciliation and all(supplied_reconciliation):
+            reconcile_unknown(output, request_id=options['reconcile_request'],
+                              request_digest=options['reconcile_digest'],
+                              supplier_requests=options['supplier_requests'],
+                              supplier_tokens=options['supplier_tokens'],
+                              supplier_bill=options['supplier_bill'],
+                              supplier_currency=options['supplier_currency'],
+                              expected_currency=pricing.get('currency') if pricing else None,
+                              status=options.get('supplier_bill_status') or
+                                     'supplier_billed_response_unrecoverable')
+            if options.get('recover_uncertain') is not True:
+                raise ValueError('explicit recovery resume required')
         if not resume:
             save_json(output / 'frozen.json', dict(input=data, inputs=inputs, config=frozen, code=code, mode=mode,
                       pricing=pricing, max_calls=max_calls, budget=budget, fingerprint=fingerprint,
@@ -163,12 +215,15 @@ def run(manifest, config, output, *, mode='precheck', fixtures=None, resume=Fals
                       rule_versions=dict(judgment=sku_matching.RULE_VERSION,
                                          recommendation=sku_recommendations.RULE_VERSION),
                       frozen_at=now()))
-        return execute(output, data, frozen, fixture_data, pricing, max_calls, budget, mode)
+        return execute(output, data, frozen, fixture_data, pricing, max_calls, budget, mode,
+                       allow_reconciled_recovery=bool(options.get('recover_uncertain')))
 
 
-def execute(output, data, frozen, fixture_data, pricing, max_calls, budget, mode):
+def execute(output, data, frozen, fixture_data, pricing, max_calls, budget, mode,
+            *, allow_reconciled_recovery=False):
     started_run = time.perf_counter()
-    ledger = RequestLedger(output, fixture=fixture_data, pricing=pricing, max_calls=max_calls, budget=budget)
+    ledger = RequestLedger(output, fixture=fixture_data, pricing=pricing, max_calls=max_calls,
+                           budget=budget, allow_reconciled_recovery=allow_reconciled_recovery)
     previous_report = read_json(output / 'report.json') if (output / 'report.json').exists() else {}
     results = []
     old_key = os.environ.get('SKU_BASELINE_OFFLINE_KEY')
@@ -183,7 +238,8 @@ def execute(output, data, frozen, fixture_data, pricing, max_calls, budget, mode
                 saved = read_json(checkpoint) if checkpoint.exists() else dict(model_tasks={})
                 # An issued response without a durable production task result cannot be resent.
                 for row in ledger.rows:
-                    if row['set_id'] != candidate['id'] or row['state'] != 'response':
+                    if (row['set_id'] != candidate['id'] or row['state'] != 'response'
+                            or row['kind'] == 'verify'):
                         continue
                     task = saved['model_tasks'].get((row.get('task') or {}).get('key'))
                     if task is None:
@@ -235,6 +291,16 @@ def main(argv=None):
     parser.add_argument('--budget', help='amount in pricing-table currency')
     parser.add_argument('--allow-live', action='store_true', help='explicit authorization for paid HTTP requests')
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--recover-uncertain', action='store_true',
+                        help='explicitly resume after a validated supplier reconciliation')
+    parser.add_argument('--reconcile-request', type=int)
+    parser.add_argument('--reconcile-digest')
+    parser.add_argument('--supplier-requests', type=int)
+    parser.add_argument('--supplier-tokens', type=int)
+    parser.add_argument('--supplier-bill')
+    parser.add_argument('--supplier-currency')
+    parser.add_argument('--supplier-bill-status',
+                        choices=('supplier_billed_response_unrecoverable', 'supplier_not_billed'))
     args = vars(parser.parse_args(argv))
     output = args.pop('output_root') / safe_id(args.pop('run_id'))
     try:

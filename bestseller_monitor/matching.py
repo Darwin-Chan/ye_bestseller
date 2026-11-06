@@ -4,6 +4,7 @@ from __future__ import annotations
 from .matching_stop import stop_reason
 
 import base64
+from contextvars import copy_context
 import hashlib
 import heapq
 import io
@@ -993,6 +994,10 @@ class MatchingService:
                 except ModelFailure as exc:
                     return item, None, str(exc)
 
+            def compare_with_context(item_context):
+                context, item = item_context
+                return context.run(compare, item)
+
             def store_judgment(pair, a, b, result):
                 """一条判断连同两名成员的证据索引行：同批提交，不留半截状态。"""
                 conn.execute('INSERT OR IGNORE INTO judgments'
@@ -1018,7 +1023,8 @@ class MatchingService:
             pending = 0
             committed = 0
             with ThreadPoolExecutor(max_workers=self.config.concurrency) as pool:
-                for (pair, a, b), result, error in pool.map(compare, todo.values()):
+                work = [(copy_context(), item) for item in todo.values()]
+                for (pair, a, b), result, error in pool.map(compare_with_context, work):
                     if error:
                         errors[pair] = error
                     else:
