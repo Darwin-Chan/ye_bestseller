@@ -63,6 +63,7 @@ class FloorConfigTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def test_default_is_four_and_zero_means_no_limit(self):
+        self.assertEqual(MatchingConfig(Path(self.tmp.name)/'c.sqlite').candidates, 4)
         self.assertEqual(MatchingConfig(Path(self.tmp.name)/'c.sqlite').min_score, 4)
         self.assertEqual(MatchingConfig(Path(self.tmp.name)/'c.sqlite', min_score=0).min_score, 0)
 
@@ -73,12 +74,15 @@ class FloorConfigTests(unittest.TestCase):
 
     def test_config_file_reads_the_key_and_defaults_when_absent(self):
         path = Path(self.tmp.name)/'analysis.toml'
-        path.write_text('[analysis]\ndatabase="inventory.sqlite"\n[matching]\nmode="direct"\nmin_score=6\n',
+        path.write_text('[analysis]\ndatabase="inventory.sqlite"\n[matching]\nmode="direct"\ncandidates=7\nmin_score=6\n',
                         encoding='utf-8')
-        self.assertEqual(AnalysisConfig.from_file(path).matching.min_score, 6)
+        loaded = AnalysisConfig.from_file(path).matching
+        self.assertEqual(loaded.candidates, 7)
+        self.assertEqual(loaded.min_score, 6)
         path.write_text('[analysis]\ndatabase="inventory.sqlite"\n[matching]\nmode="direct"\n', encoding='utf-8')
-        self.assertEqual(AnalysisConfig.from_file(path).matching.min_score, 4)
-
+        loaded = AnalysisConfig.from_file(path).matching
+        self.assertEqual(loaded.candidates, 4)
+        self.assertEqual(loaded.min_score, 4)
 
     def test_config_file_reads_sku_name_recall_and_rejects_non_boolean(self):
         path = Path(self.tmp.name)/'analysis.toml'

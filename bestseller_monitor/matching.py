@@ -172,7 +172,7 @@ class MatchingConfig:
     vision: ModelConfig | None = None
     mode: str = 'disabled'  # disabled / direct / caption
     concurrency: int = 2
-    candidates: int = 6
+    candidates: int = 4
     # 判断预算下限（ADR-0040 决策 3）：召回分（共享 token 数）低于它的对不交模型判断。
     # 预算规则不是判定——被挡下的对保持「没判过」，不产生任何边；0 = 不设限（下限生效前的现状）。
     min_score: int = 4

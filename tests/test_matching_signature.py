@@ -38,6 +38,21 @@ class SignatureCoexistenceTests(unittest.TestCase):
         config = MatchingConfig(cache or self.cache, ModelConfig(model=model), mode='direct')
         return MatchingService(config, machine_id=machine_id)
 
+    def test_existing_judgment_is_reused_after_candidate_default_change(self):
+        products = [product(1, name='月牙杯'), product(2, 'blue', '月牙杯')]
+        self.transport.decisions[('月牙杯', '月牙杯')] = True
+        old = MatchingConfig(self.cache, ModelConfig(model='deepseek-chat'), mode='direct', candidates=6)
+        MatchingService(old).suggest(products, singles(products))
+        calls = len(self.transport.calls)
+
+        # The production default is now 4; the cache key remains evidence + signature only.
+        MatchingService(MatchingConfig(self.cache, ModelConfig(model='deepseek-chat'), mode='direct')).suggest(
+            products, singles(products))
+        self.assertEqual(len(self.transport.calls), calls)
+        self.assertEqual([p['matching_status'] for p in products], [STATUS_CACHE, STATUS_CACHE])
+        with closing(sqlite3.connect(self.cache)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM judgments').fetchone()[0], 1)
+
     def test_foreign_signature_rows_are_kept_but_never_consumed(self):
         products = [product(1, name='月牙杯'), product(2, 'blue', '月牙杯')]
         self.transport.decisions[('月牙杯', '月牙杯')] = True

@@ -73,7 +73,7 @@ class MatchingUsageTests(unittest.TestCase):
         _, lines = self.run_suggest(products)
         summary = test_matching.usage_line(lines)
         self.assertTrue(summary.startswith('本次判断用量：'), summary)
-        # 3 个商品两两都被召回（top-6 覆盖全），3 次判断 + 1 次视觉核验 = 4 次调用。
+        # 3 个商品两两都被召回（top-4 覆盖全），3 次判断 + 1 次视觉核验 = 4 次调用。
         self.assertIn('商品 3（可判 3）', summary)
         self.assertIn('召回 3 对', summary)
         self.assertIn('本机命中 0', summary)
@@ -85,7 +85,7 @@ class MatchingUsageTests(unittest.TestCase):
 
     def test_progress_line_after_each_batch(self):
         products = [distinct(i) for i in range(40)]
-        expected = len(candidate_pairs(products, 6))
+        expected = len(candidate_pairs(products, self.config.candidates))
         self.assertGreaterEqual(expected, 20)   # 至少凑满一批（批大小按常量 patch 成 20）
         with patch('bestseller_monitor.matching.JUDGMENT_COMMIT_BATCH', 20):
             _, lines = self.run_suggest(products)

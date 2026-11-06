@@ -204,7 +204,7 @@ python analyze.py --config <路径>      # 换配置（缺省 config/analysis.to
 | `analysis.full_capture_weekday` | 非全量抓取提醒日（ISO：1 = 周一） | `1` |
 | `matching.mode` | `disabled` 不调模型 / `direct` 主模型直收图片 / `caption` 先由视觉模型提证据 | `disabled` |
 | `matching.cache` | 同款判断缓存库（独立 SQLite，**不能指向库存库**） | 配置目录下的 `matching.sqlite` |
-| `matching.concurrency` / `matching.candidates` | 模型并发（1–8）/ 每商品召回数（1–20） | `2` / `6` |
+| `matching.concurrency` / `matching.candidates` | 模型并发（1–8）/ 每商品召回数（1–20） | `2` / `4` |
 | `matching.min_score` | 判断预算下限：召回分低于它的对不交模型判断（0 = 不设限；跨机分组对一眼一致要求各机同值，与 `matching.candidates` 同规） | `4` |
 | `matching.model` / `matching.vision` | 完整 chat/completions 地址、模型名、`key_env`（密钥所在环境变量名）、超时 | 见示例 |
 
