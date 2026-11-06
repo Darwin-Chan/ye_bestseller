@@ -98,6 +98,7 @@ class LauncherSpec:
     script: str                                  # 子进程入口：<项目根>\<script>
     script_args: tuple[str, ...] = ()            # 子进程的固定参数（用户的参数不转发）
     log_name: str = "launcher.log"               # <项目根>\logs\ 下的日志名
+    log_dir: str = "logs"
     dialog_title: str = "畅销品监控 · 无法启动"   # 品牌级兜底；三只壳都各自填「<程序全名>（无法启动）」
     quiet_exit_codes: frozenset[int] = frozenset()
     project_modules: tuple[str, ...] = ()
@@ -192,7 +193,7 @@ def child_command(spec: LauncherSpec, root: Path, python: str) -> list[str]:
 
 def log_path_for(root: Path | None, spec: LauncherSpec) -> Path:
     """日志落点：认得项目根就写它的 `logs/`，认不得就先写临时目录（路径会出现在弹窗里）。"""
-    return (root or Path(tempfile.gettempdir())) / "logs" / spec.log_name
+    return (root or Path(tempfile.gettempdir())) / spec.log_dir / spec.log_name
 
 
 class LauncherLog:

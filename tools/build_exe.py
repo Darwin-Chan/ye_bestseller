@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # exe 里出现这些名字，就是夹带了项目代码。分析壳的脚本名是 analyze.py（目标键叫 analysis）。
-PROJECT_MODULES = ("gui", "exchange", "analyze", "bestseller_monitor")
+PROJECT_MODULES = ("gui", "exchange", "analyze", "fixture_analyze", "bestseller_monitor")
 
 # PyInstaller 的 TOC 是 repr 出来的结构：模块名是单引号里的点分标识符。
 _QUOTED_NAME_RE = re.compile(r"'([A-Za-z_][A-Za-z0-9_.]*)'")

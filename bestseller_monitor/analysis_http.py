@@ -10,6 +10,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .analysis import READ_FAILURE_TEXT
+from .fixture import FixtureValidationError
+from .fixture_analysis import FixtureWriteForbidden
 
 PAGE = Path(__file__).resolve().parent / "pages" / "bestseller-analysis.html"
 SAVE_ACTIONS = ('save', 'save_and_view', 'discard')
@@ -44,6 +46,11 @@ def create_server(service, port=0):
                 if self.command == "GET":
                     if route.path == "/":
                         return self.reply(PAGE.read_bytes(), content_type="text/html; charset=utf-8")
+                    if route.path.startswith("/assets/"):
+                        if not getattr(service, "test_mode", False):
+                            return self.reply({"error": "未找到该页面或操作"}, 404)
+                        data, content_type = service.asset(route.path[len("/assets/"):])
+                        return self.reply(data, content_type=content_type)
                     if route.path == "/api/settings":
                         return self.reply(service.settings())
                     if route.path == "/api/source":
@@ -94,7 +101,9 @@ def create_server(service, port=0):
                         return self.reply(service.confirm(data["id"], data["group"]))
                     return self.reply(service.start_job(data["start"], data["end"], data.get("acknowledged") is True))
                 self.reply({"error": "未找到该页面或操作"}, 404)
-            except (ValueError, KeyError, TypeError) as exc:
+            except FixtureWriteForbidden as exc:
+                self.reply({"error": str(exc)}, 403)
+            except (ValueError, KeyError, TypeError, FixtureValidationError) as exc:
                 self.reply({"error": str(exc)}, 400)
             except ConnectionError:
                 # Closing a page can cancel its outstanding source-link requests.
@@ -111,6 +120,8 @@ def create_server(service, port=0):
                 if data['action'] == 'save_and_view':
                     return self.reply(service.save_and_view(data['id']))
                 return self.reply(service.discard(data['id']))
+            except FixtureWriteForbidden as exc:
+                return self.reply({"error": str(exc)}, 403)
             except (sqlite3.Error, OSError):
                 log.exception("分析草稿操作失败")
                 message = "恢复最近保存版本失败，请重试" if data['action'] == 'discard' else "保存分析草稿失败，请重试"
@@ -120,6 +131,8 @@ def create_server(service, port=0):
             # 写盘失败要有专属文案：页面据此显示真实错误并允许重试。
             try:
                 return self.reply(service.export(data['id'], data.get('html')))
+            except FixtureWriteForbidden as exc:
+                return self.reply({"error": str(exc)}, 403)
             except OSError as exc:
                 log.exception("导出报告失败")
                 return self.reply({"error": f"导出报告失败（{exc}），请检查 output 目录后重试"}, 503)

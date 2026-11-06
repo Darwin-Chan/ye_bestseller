@@ -56,7 +56,7 @@
 #groupDetail{overflow-y:auto;overflow-anchor:none}
 }
 </style>
-<header><h1>畅销品监控 · 销量分析</h1><span>选择日期 · 固定库存 · 核对商品</span></header>
+<header><h1>畅销品监控 · 销量分析</h1><span>选择日期 · 固定库存 · 核对商品</span><span id="fixtureBadge" hidden style="color:#b45309;font-weight:700">测试模式 · 测试数据</span></header>
 <main><div class="tabs">
 <div class="step active" data-tab="dates"><span class="dot">1</span><span class="lbl">选择区间</span></div>
 <div class="step" data-tab="review"><span class="dot">2</span><span class="lbl">确认同款</span></div>
@@ -130,7 +130,22 @@ $('noticeOK').onclick = () => {
 };
 $('noticeCancel').onclick = () => {noticeAction = null; $('notice').close();};
 async function getSettings() {
-    if (!settings) settings = await api('/api/settings');
+    if (!settings) {
+        settings = await api('/api/settings');
+        if (settings.test_mode) {
+            $('fixtureBadge').hidden = false;
+            $('fixtureBadge').title = `${settings.fixture_id} · ${settings.sku_count} 个 SKU · 不调用 LLM`;
+            const defaultDay = settings.default_test_date;
+            if (defaultDay && !$('start').value && !$('end').value) {
+                const day = new Date(defaultDay + 'T12:00:00Z');
+                day.setUTCDate(day.getUTCDate() - 1);
+                $('start').value = day.toISOString().slice(0, 10);
+                $('end').value = defaultDay;
+                coverage('start');
+                coverage('end');
+            }
+        }
+    }
     return settings;
 }
 async function coverage(which) {
@@ -147,7 +162,7 @@ async function coverage(which) {
                 <td>${row.products}</td><td>${row.skus}</td></tr>`).join('')}
             </tbody></table>`;
         const weekday = new Date(day + 'T12:00:00+08:00').getUTCDay() || 7;
-        if (weekday !== config.full_capture_weekday && !$('notice').open) {
+        if (!config.test_mode && weekday !== config.full_capture_weekday && !$('notice').open) {
             const name = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'][config.full_capture_weekday];
             notice(`你选择的日期可能库存数据不完整，只有每${name}会全量抓取库存数据`);
         }
@@ -297,7 +312,7 @@ function show(snapshot) {
     $('exportStatus').textContent='';
     $('snapshotInfo').innerHTML=snapshotInfoHTML(snapshot);
     renderProducts();
-    showScreen(resultsReady(snapshot)?'result':'review');
+    showScreen(resultsReady(snapshot) && !settings?.test_mode ? 'result' : 'review');
     history.replaceState(null,'','#analysis='+snapshot.id);
 }
 function productPhoto(p) {
