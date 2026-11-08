@@ -44,6 +44,63 @@ class SkuRecommendationTests(unittest.TestCase):
     def evidence(self, snapshot, ref):
         return next(m for m in snapshot["members"] if all(m[k] == v for k, v in ref.items()))
 
+    def test_confirmed_evidence_assembled_group_is_a_later_recommendation_target(self):
+        refs = [self.seed("无码", shop=shop, title="三角商品", image=product_picture(color))
+                for shop, color in [("A01", "red"), ("B01", "blue"), ("C01", "green")]]
+        first = self.analyze()
+        target = self.group_for(first, refs[0])["id"]
+        self.assertEqual(3, self.group_for(first, refs[0])["sku_count"])
+        self.assertFalse(self.group_for(first, refs[0])["confirmed"])
+        self.assertEqual(3, len(self.calls))
+        self.assertEqual([], self.recommend_calls)
+        self.service.confirm_groups(first["id"], [target])
+        self.service.save_draft(first["id"])
+
+        alternate = self.seed("#ALT#", shop="D01", title="另一目标", image=product_picture("red"))
+        newcomer = self.seed("无码", shop="E01", title="新成员", image=product_picture("blue"))
+        def verdict(content):
+            names = {json.loads(part["text"])["product_name"] for part in content if part["type"] == "text"}
+            return dict(same=not ({"另一目标", "三角商品"} <= names), confidence=.95, reason="测试图文判断")
+        self.result = verdict
+        self.recommend_result = dict(group_id=target, reason="三角组更符合")
+
+        result = self.analyze()
+        self.assertEqual(1, len(self.recommend_calls))
+        context = self.recommend_calls[0][0]
+        candidate_groups = {group["id"]: group for group in context["candidates"]}
+        self.assertEqual({target, self.group_for(result, alternate)["id"]}, set(candidate_groups))
+        self.assertEqual({"A01", "B01", "C01"},
+                         {member["shop_key"] for member in candidate_groups[target]["members"]})
+        self.assertEqual(target, self.group_for(result, newcomer)["id"])
+        self.assertEqual(4, self.group_for(result, newcomer)["sku_count"])
+        self.assertFalse(self.group_for(result, newcomer)["confirmed"])
+        self.assertEqual("recommended", self.evidence(result, newcomer)["matching_state"])
+        self.assertEqual("三角组更符合", self.evidence(result, newcomer)["recommendation"]["reason"])
+        self.service.save_draft(result["id"])
+        again = self.analyze()
+        self.assertEqual(target, self.group_for(again, newcomer)["id"])
+        self.assertEqual(1, len(self.recommend_calls))
+
+    def test_unconfirmed_assembled_group_with_new_competing_edges_stays_unresolved(self):
+        refs = [self.seed("无码", shop=shop, title="三角商品", image=product_picture(color))
+                for shop, color in [("A01", "red"), ("B01", "blue"), ("C01", "green")]]
+        first = self.analyze()
+        self.assertEqual(3, self.group_for(first, refs[0])["sku_count"])
+        self.assertFalse(self.group_for(first, refs[0])["confirmed"])
+        self.service.save_draft(first["id"])
+        self.seed("#ALT#", shop="D01", title="另一目标", image=product_picture("red"))
+        newcomer = self.seed("无码", shop="E01", title="新成员", image=product_picture("blue"))
+        def verdict(content):
+            names = {json.loads(part["text"])["product_name"] for part in content if part["type"] == "text"}
+            return dict(same=not ({"另一目标", "三角商品"} <= names), confidence=.95, reason="测试图文判断")
+        self.result = verdict
+
+        result = self.analyze()
+        self.assertTrue(all(self.group_for(result, ref)["sku_count"] == 1 for ref in refs + [newcomer]))
+        self.assertTrue(all(self.evidence(result, ref)["matching_state"] == "pending_candidates"
+                            for ref in refs + [newcomer]))
+        self.assertEqual([], self.recommend_calls)
+
     def test_unique_recommendation_keeps_alternatives_and_unconfirms_only_target(self):
         a, b, c, first = self.anchors()
         target = self.group_for(first, a)["id"]
