@@ -197,6 +197,100 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertEqual(20, result["groups"][0]["sales"])
         self.assertEqual({tuple(a.values()), tuple(b.values())}, {tuple(ref.values()) for ref in result["groups"][0]["members"]})
 
+    def test_three_unencoded_skus_with_complete_positive_evidence_form_stable_group(self):
+        refs = [self.seed("无码", shop=shop, title="相同商品", image=product_picture(color))
+                for shop, color in [("A01", "red"), ("B01", "blue"), ("C01", "green")]]
+        first = self.service.start("2026-09-07", "2026-09-14")
+        self.assertEqual(3, len(self.calls))
+        self.assertEqual(1, len(first["groups"]))
+        group = self.group_for(first, refs[0])
+        self.assertEqual(3, group["sku_count"])
+        self.assertFalse(group["confirmed"])
+        self.assertEqual("图文归组", group["grouping_basis"])
+        self.assertTrue(all(m["matching_state"] == "image_rule" for m in first["members"]))
+        self.assertTrue(all(not m.get("recommendation") for m in first["members"]))
+        again = self.service.start("2026-09-07", "2026-09-14")
+        self.assertEqual(3, len(self.calls))
+        self.assertEqual(group["id"], self.group_for(again, refs[0])["id"])
+        self.assertEqual(3, self.group_for(again, refs[0])["sku_count"])
+
+    def test_complete_triangle_with_unfinished_external_candidate_stays_unresolved(self):
+        import json
+        from bestseller_monitor.matching import ModelFailure
+        refs = [self.seed("无码", shop=shop, title=title, image=product_picture(color))
+                for shop, title, color in [("A01", "商品甲", "red"), ("B01", "商品乙", "blue"),
+                                           ("C01", "商品丙", "green"), ("D01", "商品丁", "red")]]
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                def verdict(content):
+                    names = {json.loads(item["text"])["product_name"] for item in content if item["type"] == "text"}
+                    if "商品丁" in names:
+                        if failure:
+                            raise ModelFailure("候选判断失败")
+                        return dict(same=True, confidence=.2, reason="不确定")
+                    return dict(same=True, confidence=.95, reason="主体一致")
+                self.result = verdict
+                result = self.service.start("2026-09-07", "2026-09-14")
+                self.assertFalse(all(self.group_for(result, ref)["id"] == self.group_for(result, refs[0])["id"]
+                                     for ref in refs[:3]))
+                self.assertGreater(result["matching"]["unfinished"], 0)
+
+    def test_four_unencoded_skus_with_complete_positive_evidence_form_one_group(self):
+        refs = [self.seed("无码", shop=shop, title="相同商品", image=product_picture(color))
+                for shop, color in [("A01", "red"), ("B01", "blue"), ("C01", "green"), ("D01", "red")]]
+        result = self.service.start("2026-09-07", "2026-09-14")
+        self.assertEqual(6, len(self.calls))
+        self.assertEqual(4, self.group_for(result, refs[0])["sku_count"])
+        self.assertEqual(1, len(result["groups"]))
+
+    def test_positive_chain_with_negative_endpoints_does_not_form_one_group(self):
+        import json
+        refs = [self.seed("无码", shop=shop, title=title, image=product_picture(color))
+                for shop, title, color in [("A01", "商品甲", "red"), ("B01", "商品乙", "blue"),
+                                           ("C01", "商品丙", "green")]]
+        def verdict(content):
+            names = {json.loads(item["text"])["product_name"] for item in content if item["type"] == "text"}
+            return dict(same=names != {"商品甲", "商品丙"}, confidence=.95, reason="图文判断")
+        self.result = verdict
+        result = self.service.start("2026-09-07", "2026-09-14")
+        self.assertNotEqual(self.group_for(result, refs[0])["id"], self.group_for(result, refs[2])["id"])
+        self.assertGreater(len(result["groups"]), 1)
+
+    def test_sparse_positive_chain_does_not_invent_missing_judgment(self):
+        refs = [self.seed("无码", shop=shop, title="相同商品", image=product_picture(color))
+                for shop, color in [("A01", "red"), ("B01", "blue"), ("C01", "green")]]
+        with patch("bestseller_monitor.sku_matching.scored_pairs", return_value={(0, 1): 10, (1, 2): 10}):
+            result = self.service.start("2026-09-07", "2026-09-14")
+        self.assertEqual(2, len(self.calls))
+        self.assertNotEqual(self.group_for(result, refs[0])["id"], self.group_for(result, refs[2])["id"])
+        self.assertGreater(len(result["groups"]), 1)
+
+    def test_overlapping_positive_triangles_are_not_arbitrarily_assembled(self):
+        import json
+        refs = [self.seed("无码", shop=shop, title=title, image=product_picture(color))
+                for shop, title, color in [("A01", "商品甲", "red"), ("B01", "商品乙", "blue"),
+                                           ("C01", "商品丙", "green"), ("D01", "商品丁", "red")]]
+        def verdict(content):
+            names = {json.loads(item["text"])["product_name"] for item in content if item["type"] == "text"}
+            return dict(same=names != {"商品丙", "商品丁"}, confidence=.95, reason="图文判断")
+        self.result = verdict
+        result = self.service.start("2026-09-07", "2026-09-14")
+        self.assertEqual(6, len(self.calls))
+        self.assertTrue(all(self.group_for(result, ref)["sku_count"] == 1 for ref in refs))
+
+    def test_manual_split_of_complete_evidence_group_survives_reanalysis(self):
+        refs = [self.seed("无码", shop=shop, title="相同商品", image=product_picture(color))
+                for shop, color in [("A01", "red"), ("B01", "blue"), ("C01", "green")]]
+        first = self.service.start("2026-09-07", "2026-09-14")
+        self.assertEqual(3, self.group_for(first, refs[0])["sku_count"])
+        edited = self.service.edit_group(first["id"], "remove", self.group_for(first, refs[2])["id"], refs[2])
+        self.service.confirm_groups(edited["id"], [g["id"] for g in edited["groups"]])
+        self.service.save_draft(edited["id"])
+        again = self.service.start("2026-09-07", "2026-09-14")
+        self.assertNotEqual(self.group_for(again, refs[0])["id"], self.group_for(again, refs[2])["id"])
+        self.assertTrue(all(g["confirmed"] for g in again["groups"]))
+        self.assertEqual(3, len(self.calls))
+
     def test_ambiguous_codes_use_images_but_different_valid_codes_never_call(self):
         self.seed("#A#", image=product_picture("red"))
         self.seed("#B#", shop="B01", image=product_picture("blue"))

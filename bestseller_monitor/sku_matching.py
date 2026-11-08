@@ -146,6 +146,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
     positive = {}
     negative = set()
     failed_pairs = {}
+    uncertain_pairs = set()
     for (i, j), score in sorted(scored_pairs(
             eligible, options.get("candidates", 12),
             sku_name_recall=options.get("sku_name_recall", True)).items()):
@@ -169,6 +170,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         if reload_manual:
             reload_manual()
         if result["confidence"] < .8:
+            uncertain_pairs.add(frozenset((a, b)))
             for key in (a, b):
                 if key not in protected:
                     members[key].update(matching_state="pending", matching_note="图文证据不确定；暂时独立")
@@ -212,6 +214,53 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         return (all(previous_groups.get(k) == target["id"] and k in previous_members
                     and evidence_version(previous_members[k]) == evidence_version(members[k]) for k in keys)
                 and any(positive.get(frozenset((key, other)), {}).get("cached") for other in others))
+    # Only an isolated, complete positive component can resolve mutual candidates.
+    neighbors = defaultdict(set)
+    for edge in positive:
+        a, b = tuple(edge)
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+    unseen = set(neighbors)
+    while unseen:
+        component = set()
+        pending = [min(unseen)]
+        while pending:
+            key = pending.pop()
+            if key in component:
+                continue
+            component.add(key)
+            pending.extend(neighbors[key] - component)
+        unseen.difference_update(component)
+        keys = sorted(component)
+        if len(keys) < 3:
+            continue
+        if any(members[k].get("merchant_code") or k in protected
+               or len(group_of[k]["members"]) != 1
+               or any(group_of[k].get(flag) for flag in ("confirmed", "adjusted", "manual_membership", "excluded_group"))
+               for k in keys):
+            continue
+        if any(frozenset((a, b)) not in positive or not _legal(snapshot, members[a], members[b])
+               for i, a in enumerate(keys) for b in keys[i + 1:]):
+            continue
+        unresolved = set(failed_pairs) | uncertain_pairs
+        if any(edge & component and any(
+                _legal(snapshot, members[a], members[b]) and group_of[a] is not group_of[b]
+                for a in edge for b in edge if a != b) for edge in unresolved):
+            continue
+        target = group_of[keys[0]]
+        for key in keys:
+            member = members[key]
+            if key != keys[0]:
+                target["members"].append(group_of[key]["members"].pop())
+                member["added_to_group"] = True
+            member.pop("candidate_groups", None)
+            member.update(grouping_basis="图文归组", matching_state="image_rule",
+                          matching_note="图文依据：" + "; ".join(
+                              positive[frozenset((key, other))]["reason"] for other in keys if other != key))
+            group_of[key] = target
+        target["confirmed"] = False
+        target["image_grouping"] = True
+    groups = [group for group in groups if group["members"]]
     # Freeze targets before any addition. A no-code SKU is never a bridge.
     proposals = {}
     for key, member in members.items():
