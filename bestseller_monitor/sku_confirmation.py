@@ -7,7 +7,36 @@ from uuid import uuid4
 from .sku_grouping import identity, bind_manual_members, _new_group
 
 
+def ensure_parent_groups(snapshot, evidence=()):
+    """Add only missing parents, using pairwise model evidence for new analyses."""
+    groups = snapshot.get("groups", [])
+    assigned = {gid for parent in snapshot.get("parent_groups", []) for gid in parent.get("children", [])}
+    member_groups = {identity(ref): group["id"] for group in groups for ref in group["members"]}
+    positive, negative = set(), set()
+    for left, right, same in evidence:
+        a, b = member_groups.get(left), member_groups.get(right)
+        if a and b and a != b:
+            (positive if same else negative).add(frozenset((a, b)))
+    candidates = []
+    for group in groups:
+        gid = group["id"]
+        if gid in assigned:
+            continue
+        cluster = next((c for c in candidates if all(
+            frozenset((gid, other)) in positive and frozenset((gid, other)) not in negative
+            for other in c)), None)
+        if cluster is None:
+            candidates.append([gid])
+        else:
+            cluster.append(gid)
+    parents = snapshot.setdefault("parent_groups", [])
+    for children in candidates:
+        parents.append(dict(id="parent-" + uuid4().hex[:12], children=children, confirmed=False))
+
+
 def refresh(snapshot):
+    if not snapshot.get("_defer_parent_groups"):
+        ensure_parent_groups(snapshot)
     members = {identity(m): m for m in snapshot.get("members", [])}
     groups = {g["id"]: g for g in snapshot["groups"]}
     for group in groups.values():

@@ -105,8 +105,9 @@ def _finish(snapshot):
 def apply(snapshot, config, *, stop=None, reload_manual=None, previous_snapshot=None, machine=""):
     work = ModelWork(snapshot, config, stop, machine)
     try:
-        _apply(snapshot, config, work, stop=stop, reload_manual=reload_manual, previous_snapshot=previous_snapshot)
+        parent_evidence = _apply(snapshot, config, work, stop=stop, reload_manual=reload_manual, previous_snapshot=previous_snapshot)
         work.finish()
+        return parent_evidence
     finally:
         work.close()
 
@@ -147,6 +148,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
     negative = set()
     failed_pairs = {}
     uncertain_pairs = set()
+    parent_evidence = []
     for (i, j), score in sorted(scored_pairs(
             eligible, options.get("candidates", 12),
             sku_name_recall=options.get("sku_name_recall", True)).items()):
@@ -169,6 +171,8 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
             continue
         if reload_manual:
             reload_manual()
+        if result["confidence"] > .5:
+            parent_evidence.append((a, b, bool(result["same"])))
         if result["confidence"] < .8:
             uncertain_pairs.add(frozenset((a, b)))
             for key in (a, b):
@@ -318,3 +322,4 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
                          comparison_members=lambda group: _comparison_members(group, members, fallback_products))
     _merge_main_image_only_siblings(snapshot, fallback_products)
     _finish(snapshot)
+    return parent_evidence

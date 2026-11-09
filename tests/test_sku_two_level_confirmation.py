@@ -5,6 +5,29 @@ import copy
 import test_sku_drafts
 from bestseller_monitor.analysis import AnalysisService
 from bestseller_monitor.sku_grouping import identity
+from bestseller_monitor.sku_confirmation import ensure_parent_groups
+
+
+class ParentEvidenceTests(unittest.TestCase):
+    def test_conflicts_missing_pairs_and_overlaps_are_conservative_and_stable(self):
+        refs = [dict(shop_key='shop', offer_id='offer', sku_id=str(i)) for i in range(4)]
+        evidence = [(identity(refs[a]), identity(refs[b]), same) for a, b, same in
+                    [(0, 1, True), (0, 2, True), (1, 2, True), (1, 2, False), (2, 3, True)]]
+        def run():
+            snapshot = dict(groups=[dict(id=str(i), members=[ref]) for i, ref in enumerate(refs)])
+            ensure_parent_groups(snapshot, evidence)
+            return [p['children'] for p in snapshot['parent_groups']]
+        self.assertEqual([['0', '1'], ['2', '3']], run())
+        self.assertEqual(run(), run())
+
+    def test_existing_assignments_are_not_rearranged(self):
+        refs = [dict(shop_key='s', offer_id='o', sku_id=str(i)) for i in range(2)]
+        snapshot = dict(groups=[dict(id=str(i), members=[ref]) for i, ref in enumerate(refs)],
+                        parent_groups=[dict(id='manual', children=['0'], confirmed=True)])
+        ensure_parent_groups(snapshot, [(identity(refs[0]), identity(refs[1]), True)])
+        self.assertEqual(['0'], snapshot['parent_groups'][0]['children'])
+        self.assertTrue(snapshot['parent_groups'][0]['confirmed'])
+        self.assertEqual([['0'], ['1']], [p['children'] for p in snapshot['parent_groups']])
 
 
 class RemovalOfExclusionTests(unittest.TestCase):
@@ -88,7 +111,10 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         self.assertEqual(before, self.service.get(aid))
         d = self.service.edit_skus(aid, 'split', refs[::-1])
         new = next(g for g in d['groups'] if g['members'] == refs[::-1])
-        self.assertFalse(new['confirmed']); self.assertIsNone(new['parent_id'])
+        self.assertFalse(new['confirmed'])
+        parent = next(p for p in d['parent_groups'] if p['id'] == new['parent_id'])
+        self.assertEqual([new['id']], parent['children'])
+        self.assertFalse(parent['confirmed'])
         self.assertEqual('A · 杯子 · 红 #A#', new['name'])
         self.assertEqual(3, sum(len(g['members']) for g in d['groups']))
 
@@ -152,9 +178,12 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         self.assertEqual(d, self.service.get(aid))
         self.assertEqual(disk, self.service.store.read(aid).payload)
         newer=self.service.start('2026-09-07','2026-09-14')
-        self.assertEqual([], newer['parent_groups'])
+        self.assertEqual(len(newer['groups']), len(newer['parent_groups']))
+        self.assertTrue(all(not p['confirmed'] for p in newer['parent_groups']))
+        self.assertTrue(set(p['id'] for p in saved['parent_groups']).isdisjoint(
+            p['id'] for p in newer['parent_groups']))
         self.assertTrue(all(g['confirmed'] for g in newer['groups']))
-        self.assertEqual(len(newer['groups']),newer['confirmation_gate']['unassigned'])
+        self.assertEqual(0, newer['confirmation_gate']['unassigned'])
         self.assertEqual(saved['parent_groups'], AnalysisService(self.service.config,running=lambda:False).get(aid)['parent_groups'])
 
     def test_reliable_program_result_survives_manual_moves(self):

@@ -496,6 +496,7 @@ class AnalysisService:
 
     def _apply_sku_model_work(self, snapshot, previous, read_saved, stop):
         """Share replay/revalidation, preserving latest-vs-specific read semantics."""
+        snapshot['_defer_parent_groups'] = True
         saved_payload = read_saved()
         if previous is None or not previous.get('dirty', True):
             previous = saved_payload or previous
@@ -533,8 +534,13 @@ class AnalysisService:
                 apply_shared()
                 apply_sku_codes(snapshot)
         from .sku_matching import apply as apply_sku_images
-        apply_sku_images(snapshot, self.config.matching, stop=stop, reload_manual=reload_manual,
-                         previous_snapshot=previous, machine=self.config.machine)
+        evidence = apply_sku_images(snapshot, self.config.matching, stop=stop, reload_manual=reload_manual,
+                                    previous_snapshot=previous, machine=self.config.machine)
+        snapshot.pop('_defer_parent_groups', None)
+        from .sku_confirmation import ensure_parent_groups
+        same_analysis = previous and previous.get('id') == snapshot.get('id')
+        ensure_parent_groups(snapshot, [] if same_analysis else evidence)
+        refresh_sku(snapshot)
         from .sku_confirmation import record_program_results
         record_program_results(snapshot)
 

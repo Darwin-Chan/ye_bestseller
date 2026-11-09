@@ -31,6 +31,41 @@ class SkuMatchingTests(unittest.TestCase):
         boundary = patch("bestseller_monitor.matching.request_json", side_effect=respond)
         boundary.start(); self.addCleanup(boundary.stop)
 
+    def test_medium_confidence_builds_pending_parent_without_merging_children(self):
+        self.result = dict(same=True, confidence=.6, reason="same")
+        self.seed("red item", image=product_picture("red"))
+        self.seed("blue item", shop="B01", image=product_picture("blue"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        self.assertEqual(1, len(self.calls))
+        self.assertEqual(2, len(result["groups"]))
+        self.assertEqual(1, len(result["parent_groups"]))
+        self.assertCountEqual([g["id"] for g in result["groups"]], result["parent_groups"][0]["children"])
+        self.assertFalse(result["parent_groups"][0]["confirmed"])
+
+    def test_half_confidence_does_not_merge_default_parents(self):
+        self.result = dict(same=True, confidence=.5, reason="uncertain")
+        self.seed("red item", image=product_picture("red"))
+        self.seed("blue item", shop="B01", image=product_picture("blue"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        self.assertEqual(1, len(self.calls))
+        self.assertEqual(2, len(result["groups"]))
+        self.assertEqual(2, len(result["parent_groups"]))
+
+    def test_medium_confidence_negative_keeps_parents_separate(self):
+        self.result = dict(same=False, confidence=.6, reason="different")
+        self.seed("red item", image=product_picture("red"))
+        self.seed("blue item", shop="B01", image=product_picture("blue"))
+
+        result = self.service.start("2026-09-07", "2026-09-14")
+
+        self.assertEqual(1, len(self.calls))
+        self.assertEqual(2, len(result["groups"]))
+        self.assertEqual(2, len(result["parent_groups"]))
+
     def test_multi_sku_product_main_image_fallback_uses_one_representative_and_merges_siblings(self):
         import json
         self.observe("2026-09-07", [
@@ -503,7 +538,7 @@ class SkuMatchingBrowserTests(unittest.TestCase):
                                    sku_image_evidence=dict(product_picture("red"), source=SKU_IMAGE_OWN))], image=product_picture("green"))
         self.begin()
         expect(self.page.locator(".group-status")).to_have_text("待确认")
-        self.page.get_by_role("button", name="确认当前分组", exact=True).click()
+        self.page.get_by_role("button", name="确认本组", exact=True).click()
         self.page.locator("#saveDraft").click()
         expect(self.page.locator("#saveStatus")).to_contain_text("已保存")
         self.seed("蓝双件包装", shop="B01", image=product_picture("blue"))
@@ -520,12 +555,12 @@ class SkuMatchingBrowserTests(unittest.TestCase):
         expect(self.page.locator("#groupDetail")).to_contain_text("整个组需要重新确认")
         expect(card).not_to_contain_text("95%")
         self.retain("image-addition-pending")
-        self.page.get_by_role("button", name="确认当前分组", exact=True).click()
+        self.page.get_by_role("button", name="确认本组", exact=True).click()
         self.page.locator("#saveDraft").click()
         expect(self.page.locator("#saveStatus")).to_contain_text("已保存")
         self.page.reload()
         expect(self.page.locator("#reviewPage")).to_be_visible()
-        self.page.locator(".review-tabs [data-tab=confirmed]").click()
+        self.page.locator('#skuStatusFilters [data-status="confirmed"]').click()
         expect(self.page.locator(".group-status")).to_have_text("已确认")
         expect(self.page.locator('[data-sku="s"]')).to_contain_text("主体形状与构造一致")
         self.retain("image-addition-confirmed-restored")

@@ -402,15 +402,15 @@ class SkuDraftBrowserTests(unittest.TestCase):
             )
 
         self.begin()
-        tabs = self.page.locator('.review-tabs [data-tab]')
+        tabs = self.page.locator('#skuStatusFilters [data-status]')
         expect(tabs).to_have_count(3)
         expect(tabs.nth(0)).to_contain_text('待确认')
         expect(tabs.nth(1)).to_contain_text('已确认')
         expect(tabs.nth(2)).to_contain_text('全部')
-        expect(tabs.nth(0)).to_have_attribute('aria-selected', 'true')
-        expect(tabs.nth(0).locator('.tab-count')).to_have_text('2')
-        expect(tabs.nth(1).locator('.tab-count')).to_have_text('0')
-        expect(tabs.nth(2).locator('.tab-count')).to_have_text('2')
+        expect(tabs.nth(0)).to_have_attribute('aria-pressed', 'true')
+        expect(tabs.nth(0)).to_contain_text('2')
+        expect(tabs.nth(1)).to_contain_text('0')
+        expect(tabs.nth(2)).to_contain_text('2')
         expect(self.page.locator('#products [data-sku-group]')).to_have_count(2)
 
         blue = self.page.locator('#products [data-sku-group]').filter(has_text='蓝色商品')
@@ -425,9 +425,9 @@ class SkuDraftBrowserTests(unittest.TestCase):
         self.assertAlmostEqual(100, member_image['width'], delta=1)
         self.assertAlmostEqual(100, member_image['height'], delta=1)
 
-        self.page.locator('#groupDetail').get_by_role('button', name='确认当前分组', exact=True).click()
-        expect(tabs.nth(0).locator('.tab-count')).to_have_text('1')
-        expect(tabs.nth(1).locator('.tab-count')).to_have_text('1')
+        self.page.locator('#groupDetail').get_by_role('button', name='确认本组', exact=True).click()
+        expect(tabs.nth(0)).to_contain_text('1')
+        expect(tabs.nth(1)).to_contain_text('1')
 
         tabs.nth(1).click()
         expect(self.page.locator('#products [data-sku-group]')).to_have_count(1)
@@ -439,13 +439,13 @@ class SkuDraftBrowserTests(unittest.TestCase):
         self.page.locator('#skuQuery').fill('')
         tabs.nth(2).click()
         expect(self.page.locator('#products [data-sku-group]')).to_have_count(2)
-        expect(tabs.nth(2).locator('.tab-count')).to_have_text('2')
+        expect(tabs.nth(2)).to_contain_text('2')
 
         tabs.nth(1).click()
         self.page.locator('#groupDetail').get_by_role('button', name='撤回确认', exact=True).click()
-        expect(tabs.nth(1).locator('.tab-count')).to_have_text('0')
+        expect(tabs.nth(1)).to_contain_text('0')
         tabs.nth(0).click()
-        expect(tabs.nth(0).locator('.tab-count')).to_have_text('2')
+        expect(tabs.nth(0)).to_contain_text('2')
         expect(self.page.locator('#products [data-sku-group]')).to_have_count(2)
     def test_saved_legacy_confirmed_groups_are_readable_but_mutations_are_disabled(self):
         from playwright.sync_api import expect
