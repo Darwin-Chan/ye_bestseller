@@ -6,7 +6,7 @@ import json
 from .matching import ImageJudge, digest
 from .sku_grouping import identity, refresh
 
-RULE_VERSION = "sku-candidate-recommendation-v1"
+RULE_VERSION = "sku-candidate-recommendation-v2-dual-layer"
 
 
 def _member_context(member):
@@ -39,12 +39,15 @@ def _legal_groups(snapshot, member, candidate_ids):
             continue
         code = member.get("merchant_code")
         codes = {m.get("merchant_code") for m in others} - {None}
-        if code:
-            # A human mixed-code exception belongs to this group only.
-            if not group.get("manual_membership") or code not in codes:
-                continue
-        elif any(m.get("matching_state") == "pending_candidates" for m in others):
+        if code and any(other != code for other in codes):
+            continue
+        if any(m.get("matching_state") == "pending_candidates" for m in others):
             continue  # never recruit a different unresolved SKU as a bridge
+        judgments = {j.get("member"): j for j in member.get("dual_judgments", [])}
+        if any(not (j := judgments.get(identity(other))) or j.get("conflict")
+               or j.get("child", {}).get("relation") != "same"
+               or j.get("child", {}).get("confidence", 0) < .8 for other in others):
+            continue
         result.append(group)
     return sorted(result, key=lambda g: g["id"])
 

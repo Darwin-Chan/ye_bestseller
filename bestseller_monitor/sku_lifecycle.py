@@ -9,6 +9,7 @@ import copy
 import os
 import sqlite3
 import json
+import math
 
 from .matching import ModelFailure, digest, signature_parts
 from .matching_stop import stop_reason
@@ -46,6 +47,30 @@ def restore_stop_reasons(snapshot):
 def cache_signature(config, rule):
     """Return the durable SKU cache signature used by production work."""
     return digest({**signature_parts(config), "rule": rule}) if config and config.mode != "disabled" else None
+
+
+def valid_result(branch, result):
+    if not isinstance(result, dict):
+        return False
+    if branch != "judgment":
+        return ("group_id" in result and (result["group_id"] is None or isinstance(result["group_id"], str))
+                and isinstance(result.get("reason"), str) and bool(result["reason"].strip()))
+    for level in ("child", "parent"):
+        value = result.get(level)
+        if (not isinstance(value, dict) or value.get("relation") not in ("same", "different", "uncertain")
+                or type(value.get("confidence")) not in (int, float) or not math.isfinite(value["confidence"])
+                or not 0 <= value["confidence"] <= 1 or not isinstance(value.get("reason"), str)
+                or not value["reason"].strip()):
+            return False
+    return True
+
+
+def unresolved_judgment(result):
+    child, parent = result['child'], result['parent']
+    child_same = child['relation'] == 'same' and child['confidence'] >= .8
+    return (child['relation'] == 'uncertain' or child['confidence'] < .8
+            or ((parent['relation'] == 'uncertain' or parent['confidence'] < .5) and not child_same)
+            or (child['relation'] == 'same' and parent['relation'] == 'different'))
 
 
 # 两张 SKU 缓存表的生产 DDL：打包（票 08）与收取导入都照这一份口径备表。
@@ -108,7 +133,7 @@ class ModelWork:
     def completed_result(self, branch, context, rule):
         signature = self._signature(rule)
         old = self.previous.get(self._key(branch, context))
-        if old and old["completed"] and (signature is None or old.get("signature") == signature):
+        if signature and old and old.get("completed") and old.get("signature") == signature and valid_result(branch, old.get("result")):
             return old["result"]
         return None
 
@@ -129,7 +154,13 @@ class ModelWork:
             else:
                 row = self.conn.execute("SELECT result FROM sku_recommendations WHERE context=? AND signature=?", (cache_key, signature)).fetchone()
             if row:
-                result, cached = json.loads(row[0]), True
+                try:
+                    candidate = json.loads(row[0])
+                except (ValueError, TypeError):
+                    candidate = None
+                if (valid_result(branch, candidate)
+                        and (branch != "judgment" or not unresolved_judgment(candidate))):
+                    result, cached = candidate, True
         if result is None:
             state = None
             if self.stop and self.stop():
@@ -144,6 +175,8 @@ class ModelWork:
             self.requested += 1
             try:
                 result = call()
+                if not valid_result(branch, result):
+                    raise ModelFailure("模型响应无效")
             except ModelFailure as exc:
                 state = "model_unavailable" if "图像能力核验" in str(exc) or "视觉" in str(exc) or "模型不可用" in str(exc) else "failed"
                 if self.stop and self.stop():
@@ -154,18 +187,21 @@ class ModelWork:
             if self.stop and self.stop():
                 self.record(branch, context, members, "stopped", signature=signature)
                 return None, False
-            if branch == "judgment" and result["confidence"] < .8:
-                self.record(branch, context, members, "inconclusive", signature=signature)
-                return result, False
-            if branch == "judgment":
+            if branch == "judgment" and unresolved_judgment(result):
+                pass
+            elif branch == "judgment":
                 self.conn.execute("INSERT OR REPLACE INTO sku_judgments(pair,signature,machine_id,result) VALUES (?,?,?,?)",
                                   (cache_key, signature, self.machine, json.dumps(result, ensure_ascii=False)))
             else:
                 self.conn.execute("INSERT OR REPLACE INTO sku_recommendations(context,signature,machine_id,result) VALUES (?,?,?,?)",
                                   (cache_key, signature, self.machine, json.dumps(result, ensure_ascii=False)))
             self.conn.commit()
-        state = ("completed_uncertain" if (result.get("group_id") is None if branch == "recommendation" else result["confidence"] < .8)
-                 else "completed_positive" if branch == "recommendation" or result["same"] else "completed_negative")
+        child = result.get("child", {}) if branch == "judgment" else {}
+        conflict = (branch == "judgment" and child.get("relation") == "same"
+                    and result.get("parent", {}).get("relation") == "different")
+        state = ("inconclusive" if branch == "judgment" and unresolved_judgment(result) else
+                 "completed_uncertain" if (result.get("group_id") is None if branch == "recommendation" else conflict)
+                 else "completed_positive" if branch == "recommendation" or child.get("relation") == "same" else "completed_negative")
         self.record(branch, context, members, state, signature=signature or (old or {}).get("signature"), result=result, cached=cached)
         return result, cached
 

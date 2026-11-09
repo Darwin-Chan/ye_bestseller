@@ -110,7 +110,9 @@ class SyntheticEndToEndTests(BaselineFixtures, unittest.TestCase):
                                      members=members[3:]))
         source.write_text(json.dumps(manifest), encoding='utf-8')
         fixtures = self.root / 'responses.json'
-        fixtures.write_text(json.dumps({'responses': {'judgment': [], 'recommendation': []}}), encoding='utf-8')
+        level = dict(relation='different', confidence=.95, reason='synthetic difference')
+        judgment = dict(value=dict(child=level, parent=level))
+        fixtures.write_text(json.dumps({'responses': {'judgment': [judgment] * 3, 'recommendation': []}}), encoding='utf-8')
         runs = [self.root / 'fourth', self.root / 'seventh']
         with patch('bestseller_monitor.matching.urlopen', side_effect=AssertionError('network forbidden')):
             for run in runs:
@@ -153,7 +155,7 @@ class SyntheticEndToEndTests(BaselineFixtures, unittest.TestCase):
         self.assertTrue(pair(0, 1)['regression'])
         self.assertIsNone(pair(0, 1)['production_eligible'])
         self.assertNotIn(frozenset((rows[0]['identity'], rows[3]['identity'])), by_pair)
-        self.assertEqual(pair(0, 1)['runs']['fourth']['task_state'], 'no_pair_task_recorded')
+        self.assertEqual(pair(0, 1)['runs']['fourth']['task_state'], 'recorded')
         summary = json.loads((output / 'summary.json').read_text(encoding='utf-8'))
         self.assertEqual(summary['model_requests'], 0)
         self.assertEqual(summary['pairs'], 3)

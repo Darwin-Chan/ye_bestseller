@@ -61,13 +61,14 @@ class SkuRecommendationTests(unittest.TestCase):
         newcomer = self.seed("无码", shop="E01", title="新成员", image=product_picture("blue"))
         def verdict(content):
             names = {json.loads(part["text"])["product_name"] for part in content if part["type"] == "text"}
-            return dict(same=not ({"另一目标", "三角商品"} <= names), confidence=.95, reason="测试图文判断")
+            return fixtures.dual(not ({"另一目标", "三角商品"} <= names), .95, '测试图文判断')
         self.result = verdict
         self.recommend_result = dict(group_id=target, reason="三角组更符合")
 
         result = self.analyze()
-        self.assertEqual(1, len(self.recommend_calls))
-        context = self.recommend_calls[0][0]
+        calls = [call for call in self.recommend_calls if call[0]["member"]["shop_key"] == "E01"]
+        self.assertEqual(1, len(calls))
+        context = calls[0][0]
         candidate_groups = {group["id"]: group for group in context["candidates"]}
         self.assertEqual({target, self.group_for(result, alternate)["id"]}, set(candidate_groups))
         self.assertEqual({"A01", "B01", "C01"},
@@ -80,7 +81,7 @@ class SkuRecommendationTests(unittest.TestCase):
         self.service.save_draft(result["id"])
         again = self.analyze()
         self.assertEqual(target, self.group_for(again, newcomer)["id"])
-        self.assertEqual(1, len(self.recommend_calls))
+        self.assertEqual(2, len([call for call in self.recommend_calls if call[0]["member"]["shop_key"] == "E01"]))
 
     def test_unconfirmed_assembled_group_with_new_competing_edges_stays_unresolved(self):
         refs = [self.seed("无码", shop=shop, title="三角商品", image=product_picture(color))
@@ -93,7 +94,7 @@ class SkuRecommendationTests(unittest.TestCase):
         newcomer = self.seed("无码", shop="E01", title="新成员", image=product_picture("blue"))
         def verdict(content):
             names = {json.loads(part["text"])["product_name"] for part in content if part["type"] == "text"}
-            return dict(same=not ({"另一目标", "三角商品"} <= names), confidence=.95, reason="测试图文判断")
+            return fixtures.dual(not ({"另一目标", "三角商品"} <= names), .95, '测试图文判断')
         self.result = verdict
 
         result = self.analyze()
@@ -123,7 +124,7 @@ class SkuRecommendationTests(unittest.TestCase):
         self.assertEqual({"A01", "C01"}, {g["members"][0]["shop_key"] for g in context["candidates"]})
         self.assertEqual(3, len([p for p in content if p["type"] == "image_url"]))
         self.assertTrue(all(g["members"][0]["image_source"] for g in context["candidates"]))
-        self.assertIn("sales piece count", instruction)
+        self.assertIn("sales quantity", instruction)
 
     def test_uncertain_is_successful_reusable_and_survives_saved_draft(self):
         a, b, c, _ = self.anchors()
@@ -140,7 +141,7 @@ class SkuRecommendationTests(unittest.TestCase):
         self.assertEqual(m["recommendation"], self.evidence(restored, b)["recommendation"])
         again = self.analyze()
         self.assertEqual(1, len(self.recommend_calls))
-        self.assertEqual(2, len(self.calls))
+        self.assertEqual(3, len(self.calls))
         self.assertTrue(self.evidence(again, b)["recommendation"]["cached"])
 
     def test_unsaved_automatic_candidates_have_stable_local_cache_context(self):
@@ -192,7 +193,7 @@ class SkuRecommendationTests(unittest.TestCase):
         result = self.analyze()
         self.assertEqual(target, self.group_for(result, b)["id"])
         self.assertNotEqual(self.group_for(result, a)["id"], target)
-        self.assertEqual(0, len(self.calls))
+        self.assertEqual(3, len(self.calls))
         self.assertEqual(1, len(self.recommend_calls))
         self.assertFalse(self.group_for(result, b)["confirmed"])
         self.assertEqual(2, len(self.evidence(result, b)["candidate_groups"]))
@@ -240,7 +241,8 @@ class SkuRecommendationTests(unittest.TestCase):
         target = self.group_for(first, a)["id"]
         self.recommend_result = dict(group_id=target, reason="局部混合组的图文证据支持")
         result = self.analyze()
-        self.assertEqual(target, self.group_for(result, b)["id"])
+        self.assertNotEqual(target, self.group_for(result, b)["id"])
+        self.assertEqual(target, self.group_for(result, a)["id"])
         self.assertNotEqual(target, self.group_for(result, c)["id"])
         x = self.seed("#D#", shop="E01", image=product_picture("yellow"))
         y = self.seed("#A#", shop="F01", image=product_picture("orange"))
@@ -277,11 +279,18 @@ class SkuRecommendationTests(unittest.TestCase):
 
     def test_cache_invalidates_when_candidate_member_set_changes(self):
         a, b, c, _ = self.anchors()
+        self.recommend_result = dict(group_id=None, reason="证据不足")
         first = self.analyze()
         self.assertEqual(1, len(self.recommend_calls))
+        self.service.save_draft(first["id"])
         new = self.seed("#A#", shop="D01", image=product_picture("purple"))
+        expanded = self.analyze()
+        expanded = self.service.edit_group(expanded["id"], "move", self.group_for(expanded, new)["id"], new, self.group_for(expanded, a)["id"])
+        self.service.confirm_groups(expanded["id"], [self.group_for(expanded, a)["id"]])
+        self.service.save_draft(expanded["id"])
+        before = len(self.recommend_calls)
         again = self.analyze()
-        self.assertEqual(2, len(self.recommend_calls))
+        self.assertGreater(len(self.recommend_calls), before)
         self.assertEqual(self.group_for(again, a)["id"], self.group_for(again, new)["id"])
         self.assertTrue(any(len(g["members"]) == 2 for g in self.recommend_calls[-1][0]["candidates"]))
 
@@ -434,7 +443,7 @@ class SkuRecommendationTests(unittest.TestCase):
                 result = dict(group_id=context["candidates"][0]["id"], reason="完整请求路径的推荐")
                 requests.append(payload)
             else:
-                result = dict(same=True, confidence=.95, reason="主体一致")
+                result = fixtures.dual(True, .95, '主体一致')
             body = dict(choices=[dict(message=dict(content=json.dumps(result)))], usage=dict(prompt_tokens=10, completion_tokens=5))
             yield io.BytesIO(json.dumps(body).encode())
         with patch("bestseller_monitor.matching.request_json", real_request_json), patch("bestseller_monitor.matching.urlopen", side_effect=external):

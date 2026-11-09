@@ -14,6 +14,77 @@ from tools import replay_sku_baseline
 
 
 class ReplaySkuBaselineTests(unittest.TestCase):
+    def test_dual_cache_replay_threshold_conflict_and_output_protection(self):
+        with tempfile.TemporaryDirectory(dir=Path('.scratch')) as tmp:
+            root = Path(tmp)
+            members = [self._member('S', i, 'O', str(i)) for i in range(1, 4)]
+            pack = self._pack(root, [self._set('S', '1-10', 3)], members)
+            start, end = '2026-10-01', '2026-10-12'
+            matching = MatchingConfig(root / 'unused.sqlite', ModelConfig(endpoint='https://api.example.test/v1/chat/completions', model='test-model'), mode='direct')
+            signature = cache_signature(matching, replay_sku_baseline.JUDGMENT_RULE)
+            def row(a, b, child, parent):
+                left, right = (replay_sku_baseline._normalise_member(members[i]) for i in (a, b))
+                pair = digest({'evidence': sorted((evidence_version(left), evidence_version(right))), 'analysis': [start, end]})
+                return pair, signature, {'child': child, 'parent': parent}
+            layer = lambda relation, confidence: dict(relation=relation, confidence=confidence, reason='受控证据')
+            cache = self._cache(root, judgment_rows=[
+                row(0, 1, layer('different', .8), layer('same', .5)),
+                row(0, 2, layer('same', .9), layer('different', .9)),
+                row(1, 2, layer('different', .799), layer('different', .499))])
+            config = self._config(root, cache)
+            labels = root / 'dual.csv'
+            with labels.open('w', encoding='utf-8', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=['set_id', 'left_member_key', 'right_member_key', 'child', 'parent'])
+                writer.writeheader()
+                for a, b in ((0, 1), (0, 2), (1, 2)):
+                    writer.writerow(dict(set_id='S', left_member_key=members[a]['member_key'], right_member_key=members[b]['member_key'], child='different', parent='same'))
+            output, report_path = root / 'context.csv', root / 'report.json'
+            report = replay_sku_baseline.replay(pack, cache, output, report_path, config, start, end, labels)
+            layers = report['dual_layer_evaluation']['layers']
+            for layer_name in ('child', 'parent'):
+                self.assertEqual(1, layers[layer_name]['correct'])
+                self.assertEqual(2, layers[layer_name]['unknown_predictions'])
+                self.assertTrue(layers[layer_name]['comparisons'][1]['conflict'])
+            before = report_path.read_bytes()
+            with self.assertRaises(ValueError):
+                replay_sku_baseline.replay(pack, cache, root / 'other.csv', report_path, config, start, end, labels)
+            self.assertEqual(before, report_path.read_bytes())
+            self.assertFalse((root / 'other.csv').exists())
+
+    def test_dual_evaluation_keeps_truth_and_unknown_independent(self):
+        result = {'child': {'relation': 'different', 'confidence': .9, 'reason': 'color'},
+                  'parent': {'relation': 'same', 'confidence': .5, 'reason': 'structure'}}
+        records = [{'set_id': 's', 'judgment_edges': [{'left': 'a', 'right': 'b', 'result': result}]}]
+        labels = [{'set_id': 's', 'left': 'a', 'right': 'b', 'child': 'same', 'parent': 'same'},
+                  {'set_id': 's', 'left': 'a', 'right': 'c', 'child': 'different', 'parent': 'unknown'}]
+        evaluation = replay_sku_baseline.evaluate_dual_labels(records, labels)
+        self.assertEqual(1, evaluation['child']['errors'])
+        self.assertEqual(1, evaluation['child']['unknown_predictions'])
+        self.assertEqual(1, evaluation['parent']['correct'])
+        self.assertEqual(1, evaluation['parent']['unknown_labels'])
+        self.assertEqual(.5, evaluation['child']['coverage'])
+        self.assertEqual('different', evaluation['child']['comparisons'][0]['accepted_relation'])
+        self.assertEqual('color', evaluation['child']['comparisons'][0]['prediction']['reason'])
+        with self.assertRaises(ValueError):
+            replay_sku_baseline.evaluate_dual_labels(records, labels + [labels[0]])
+
+    def test_dual_labels_are_explicit_and_missing_cache_is_unknown(self):
+        with tempfile.TemporaryDirectory(dir=Path('.scratch')) as tmp:
+            root = Path(tmp)
+            members = [self._member('S', 1, 'O', 'A'), self._member('S', 2, 'O', 'B')]
+            pack = self._pack(root, [self._set('S', '1-10', 2)], members)
+            cache = self._cache(root)
+            labels = root / 'dual-labels.csv'
+            with labels.open('w', encoding='utf-8', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=['set_id', 'left_member_key', 'right_member_key', 'child', 'parent'])
+                writer.writeheader()
+                writer.writerow(dict(set_id='S', left_member_key=members[0]['member_key'],
+                                     right_member_key=members[1]['member_key'], child='different', parent='same'))
+            report = replay_sku_baseline.replay(pack, cache, dual_labels_path=labels)
+            for layer in ('child', 'parent'):
+                self.assertEqual(1, report['dual_layer_evaluation']['layers'][layer]['unknown_predictions'])
+                self.assertEqual(0, report['dual_layer_evaluation']['layers'][layer]['errors'])
+
     def _pack(self, root: Path, sets: list[dict], members: list[dict]) -> Path:
         pack = root / "pack"
         pack.mkdir()
@@ -158,7 +229,9 @@ class ReplaySkuBaselineTests(unittest.TestCase):
             pair = digest({"evidence": sorted((evidence_version(left), evidence_version(right))), "analysis": [start, end]})
             matching = MatchingConfig(root / "unused.sqlite", ModelConfig(endpoint="https://api.example.test/v1/chat/completions", model="test-model"), mode="direct")
             signature = cache_signature(matching, replay_sku_baseline.JUDGMENT_RULE)
-            cache = self._cache(root, judgment_rows=[(pair, signature, {"same": True, "confidence": 0.93, "reason": "same"})])
+            cache = self._cache(root, judgment_rows=[(pair, signature, {
+                "child": {"relation": "same", "confidence": 0.93, "reason": "same"},
+                "parent": {"relation": "same", "confidence": 0.93, "reason": "same"}})])
             config = self._config(root, cache)
             before = cache.read_bytes()
             report = replay_sku_baseline.replay(pack, cache, report_path=root / "report.json", config_path=config,
@@ -208,7 +281,9 @@ class ReplaySkuBaselineTests(unittest.TestCase):
             pair = digest({"evidence": sorted((evidence_version(left), evidence_version(right))), "analysis": [start, end]})
             matching = MatchingConfig(root / "unused.sqlite", ModelConfig(endpoint="https://api.example.test/v1/chat/completions", model="test-model"), mode="direct")
             signature = cache_signature(matching, replay_sku_baseline.JUDGMENT_RULE)
-            cache = self._cache(root, judgment_rows=[(pair, signature, {"same": True, "confidence": 0.93})])
+            cache = self._cache(root, judgment_rows=[(pair, signature, {
+                "child": {"relation": "same", "confidence": 0.93, "reason": "same"},
+                "parent": {"relation": "same", "confidence": 0.93, "reason": "same"}})])
             config = self._config(root, cache)
             report = replay_sku_baseline.replay(pack, cache, config_path=config, start=start, end=end)
             record = report["candidate_sets"][0]

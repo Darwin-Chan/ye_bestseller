@@ -76,7 +76,7 @@ def _grouping_basis(group: dict, present: list[dict]) -> str:
         return "人工归组"
     if any(member.get("matching_state") == "pending_candidates" for member in present):
         return "暂时独立（待候选比较）"
-    return "同码归组" if group["merchant_codes"] else "暂时独立"
+    return "暂时独立"
 
 
 def summarize_group(group: dict, members: dict[str, dict]) -> None:
@@ -236,7 +236,10 @@ def apply_saved(snapshot: dict, saved: dict) -> None:
         snapshot["restored_exclusion_count"] = saved["restored_exclusion_count"]
         snapshot["restored_exclusion_keys"] = list(saved.get("restored_exclusion_keys", []))
     if snapshot.get("id") == saved.get("id"):
-        snapshot["parent_groups"] = copy.deepcopy(saved.get("parent_groups", []))
+        snapshot["parent_groups"] = [copy.deepcopy(parent) for parent in saved.get("parent_groups", [])
+                                     if parent.get("source") != "machine"]
+        for parent in snapshot["parent_groups"]:
+            parent.setdefault("source", "legacy_unknown")
     members = _member_map(snapshot)
     previous_members = _member_map(saved)
     saved_groups = saved.get("groups", [])
@@ -516,6 +519,7 @@ def search_values(member: dict, group: dict, shops: dict[str, str]) -> tuple[str
         member.get("offer_id", ""),
         member.get("sku_id", ""),
         group.get("id", ""),
+        group.get("display_code", ""),
         member.get("shop_key", ""),
         shops.get(member.get("shop_key", ""), ""),
     )
@@ -549,30 +553,11 @@ def apply_codes(snapshot: dict) -> None:
             member["matching_note"] = ""
             member["grouping_basis"] = "人工排除" if any(g.get("excluded_group") and key in _group_member_ids(g) for g in anchors) else "人工归组"
             continue
-        member["grouping_basis"] = "同码归组" if code else "暂时独立"
-        member["matching_state"] = "code_rule" if code else "unjudged"
-        member["matching_note"] = "" if code else ("编码有歧义；待图文判断" if member.get("code_ambiguous") else "无有效编码；待图文判断")
-        if not code and member.get("image_source") == "missing":
+        member["grouping_basis"] = "暂时独立"
+        member["matching_state"] = "unjudged"
+        member["matching_note"] = "待规格与图文判断" if code else ("编码有歧义；待图文判断" if member.get("code_ambiguous") else "无有效编码；待图文判断")
+        if member.get("image_source") == "missing":
             member["matching_note"] += "；缺少图片证据"
-        targets = [g for g in anchors if code and code in codes[g["id"]] and not g.get("excluded_group")
-                   and all(frozenset((key, other)) not in excluded for other in _group_member_ids(g))]
-        if len(targets) == 1:
-            target = targets[0]
-            target["members"].append({field: member[field] for field in ("shop_key", "offer_id", "sku_id")})
-            target["confirmed"] = False
-            member["added_to_group"] = True
-        elif len(targets) > 1:
-            member["grouping_basis"] = "暂时独立（待候选比较）"
-            member["candidate_groups"] = [g["id"] for g in targets]
-            member["matching_state"] = "pending_candidates"
-            member["matching_note"] = "多个候选，无法确定归属；等待候选比较"
-            groups.append(_new_group(member, existing_ids=(g["id"] for g in groups)))
-        elif code and code in automatic and all(frozenset((key, other)) not in excluded for other in _group_member_ids(automatic[code])):
-            automatic[code]["members"].append({field: member[field] for field in ("shop_key", "offer_id", "sku_id")})
-        else:
-            group = _new_group(member, existing_ids=(g["id"] for g in groups))
-            groups.append(group)
-            if code:
-                automatic[code] = group
+        groups.append(_new_group(member, existing_ids=(g["id"] for g in groups)))
     snapshot["groups"] = groups
     refresh(snapshot)

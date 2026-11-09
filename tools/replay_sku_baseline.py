@@ -26,7 +26,7 @@ if str(REPO) not in sys.path:
 
 from bestseller_monitor.matching import digest
 from bestseller_monitor.sku_grouping import identity
-from bestseller_monitor.sku_lifecycle import cache_signature
+from bestseller_monitor.sku_lifecycle import cache_signature, valid_result
 from bestseller_monitor.sku_matching import RULE_VERSION as JUDGMENT_RULE, evidence_version
 from bestseller_monitor.sku_recommendations import RULE_VERSION as RECOMMENDATION_RULE
 
@@ -261,12 +261,61 @@ def _member_evidence_version(member: dict) -> str:
 
 
 def _result_state(result: dict) -> str:
-    confidence = result.get("confidence")
-    if not isinstance(confidence, (int, float)) or not isinstance(result.get("same"), bool):
+    if not valid_result("judgment", result):
         return "invalid_result"
-    if confidence < 0.8:
+    child, parent = result["child"], result["parent"]
+    if child["relation"] == "same" and parent["relation"] == "different":
         return "completed_uncertain"
-    return "completed_positive" if result.get("same") else "completed_negative"
+    if child["relation"] == "uncertain" or child["confidence"] < 0.8:
+        return "completed_uncertain"
+    return "completed_positive" if child["relation"] == "same" else "completed_negative"
+
+
+def evaluate_dual_labels(records: list[dict], labels: list[dict]) -> dict:
+    """Score only independently supplied pair labels against verified cache edges."""
+    edges = {(record['set_id'], frozenset((edge['left'], edge['right']))): edge['result']
+             for record in records for edge in record['judgment_edges']}
+    totals = {layer: dict(threshold=threshold, labeled=0, unknown_labels=0,
+                          unknown_predictions=0, correct=0, errors=0, coverage=None,
+                          comparisons=[])
+              for layer, threshold in (('child', .8), ('parent', .5))}
+    seen = set()
+    for row in labels:
+        key = (row['set_id'], frozenset((row['left'], row['right'])))
+        if len(key[1]) != 2 or key in seen:
+            raise ValueError('双层标注包含自身比较或重复成员对')
+        seen.add(key)
+        result = edges.get(key)
+        conflict = bool(result and result['child']['relation'] == 'same'
+                        and result['parent']['relation'] == 'different')
+        for layer, counts in totals.items():
+            truth = row[layer]
+            if truth not in ('same', 'different', 'unknown'):
+                raise ValueError('双层人工标签必须为 same、different 或 unknown')
+            prediction = result[layer] if result else None
+            relation = (prediction['relation'] if prediction and not conflict
+                        and prediction['confidence'] >= counts['threshold'] else 'uncertain')
+            if layer == 'parent' and result and not conflict and relation == 'uncertain':
+                child = result['child']
+                if child['relation'] == 'same' and child['confidence'] >= .8:
+                    relation = 'same'
+            counts['comparisons'].append(dict(set_id=row['set_id'], left=row['left'], right=row['right'],
+                                               label=truth, prediction=prediction,
+                                               accepted_relation=relation, conflict=conflict))
+            if truth == 'unknown':
+                counts['unknown_labels'] += 1
+                continue
+            counts['labeled'] += 1
+            if relation == 'uncertain':
+                counts['unknown_predictions'] += 1
+            elif relation == truth:
+                counts['correct'] += 1
+            else:
+                counts['errors'] += 1
+    for counts in totals.values():
+        if counts['labeled']:
+            counts['coverage'] = (counts['correct'] + counts['errors']) / counts['labeled']
+    return totals
 
 
 def _load_judgment_rows(conn: sqlite3.Connection, keys: Iterable[str], signature: str | None) -> dict[str, dict]:
@@ -301,7 +350,7 @@ def _member_judgment_summary(member: dict, edges: list[dict]) -> tuple[str, str,
         state = "completed_positive"
     else:
         state = "completed_negative"
-    confidences = [edge["result"].get("confidence") for edge in own if isinstance(edge["result"].get("confidence"), (int, float))]
+    confidences = [edge["result"]["child"]["confidence"] for edge in own]
     score = str(max(confidences)) if confidences else ""
     return state, score, f"已验证 {len(own)} 条 SKU 判断边；程序组仍需完整生产 snapshot 才可安全组装"
 
@@ -479,7 +528,8 @@ def _stratum_summary(records: list[dict]) -> dict:
 
 def replay(pack_dir: Path, cache_path: Path, output_csv: Path | None = None,
            report_path: Path | None = None, config_path: Path | None = None,
-           start: str | None = None, end: str | None = None) -> dict:
+           start: str | None = None, end: str | None = None,
+           dual_labels_path: Path | None = None) -> dict:
     started = time.monotonic()
     sets, members = load_label_pack(pack_dir)
     by_set: dict[str, list[dict]] = defaultdict(list)
@@ -498,9 +548,27 @@ def replay(pack_dir: Path, cache_path: Path, output_csv: Path | None = None,
         ]
     finally:
         conn.close()
+    labels = []
+    if dual_labels_path is not None:
+        keys = {(member['set_id'], member['member_key']): identity(member) for member in members}
+        for row in _read_csv(dual_labels_path):
+            labels.append(dict(set_id=row['set_id'],
+                               left=keys[(row['set_id'], row['left_member_key'])],
+                               right=keys[(row['set_id'], row['right_member_key'])],
+                               child=row['child'], parent=row['parent']))
+    evaluation = evaluate_dual_labels(records, labels)
     context_records = [member for record in records for member in record["members"]]
     if output_csv is None:
         output_csv = pack_dir / "program_context.csv"
+        if output_csv.exists():
+            output_csv = pack_dir / f"program_context-{time.time_ns()}.csv"
+    protected = {cache_path.resolve(), (pack_dir / 'sets.csv').resolve(), (pack_dir / 'members.csv').resolve()}
+    protected.update(path.resolve() for path in (config_path, dual_labels_path) if path is not None)
+    outputs = [path for path in (output_csv, report_path) if path is not None]
+    if len({path.resolve() for path in outputs}) != len(outputs):
+        raise ValueError('回放输出不能指向同一文件')
+    if any(path.resolve() in protected or path.exists() for path in outputs):
+        raise ValueError('回放输出已存在或指向输入；为保护原始证据请指定新路径')
     _write_context(output_csv, context_records)
     report = {
         "schema_version": 1,
@@ -533,8 +601,13 @@ def replay(pack_dir: Path, cache_path: Path, output_csv: Path | None = None,
             "program_group_assembly": "only-safe-production-snapshot",
             "judgment_rule": JUDGMENT_RULE,
             "recommendation_rule": RECOMMENDATION_RULE,
+            "truth_policy": "历史单层标签仅为参考；子层与母层须分别独立标注，未知不是负例",
+            "child_threshold": 0.8,
+            "parent_threshold": 0.5,
         },
         "candidate_sets": records,
+        "dual_layer_evaluation": {"labels_file": str(dual_labels_path.resolve()) if dual_labels_path else None,
+                                  "layers": evaluation},
         "stratum_summary": _stratum_summary(records),
         "outputs": {"program_context_csv": str(output_csv.resolve()), "report_json": str(report_path.resolve()) if report_path else None},
     }
@@ -552,6 +625,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--start", help="生产分析窗口起始日期；用于验证 SKU 判断缓存键")
     parser.add_argument("--end", help="生产分析窗口结束日期；用于验证 SKU 判断缓存键")
     parser.add_argument("--output-csv", type=Path)
+    parser.add_argument("--dual-labels", type=Path,
+                        help="独立人工标签 CSV：set_id,left_member_key,right_member_key,child,parent")
     parser.add_argument("--json", dest="report_path", type=Path)
     return parser
 
@@ -562,10 +637,10 @@ def main(argv: list[str] | None = None) -> int:
         print("--start 与 --end 必须同时提供", file=sys.stderr)
         return 2
     if args.report_path is None:
-        args.report_path = REPO / ".scratch/tool-output/sku-baseline-replay-20261023.json"
+        args.report_path = REPO / f".scratch/tool-output/sku-baseline-replay-{time.time_ns()}.json"
     try:
         report = replay(args.pack, args.cache, args.output_csv, args.report_path,
-                        args.config, args.start, args.end)
+                        args.config, args.start, args.end, args.dual_labels)
     except (FileNotFoundError, OSError, sqlite3.Error, ValueError, KeyError) as exc:
         print(f"SKU 程序基线回放失败：{exc}", file=sys.stderr)
         return 1

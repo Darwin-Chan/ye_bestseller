@@ -60,6 +60,65 @@ class TwoLevelBrowserTests(unittest.TestCase):
     def button(self, text):
         return self.page.get_by_role("button", name=text, exact=True)
 
+    def test_dual_evidence_resolves_python_identity_and_shows_low_confidence(self):
+        self.seed([dict(sku_id='a', sku_name='红色'), dict(sku_id='b', sku_name='蓝色')])
+        self.begin()
+        notes = self.page.evaluate('''() => {
+            const [a, b] = currentSnapshot.members;
+            const key = JSON.stringify([b.shop_key, b.offer_id, b.sku_id]).replaceAll(',', ', ');
+            a.same_code_differences = [key];
+            a.dual_judgments = [{member:key, child:{relation:'same', confidence:0.79, reason:'规格不明'},
+                parent:{relation:'uncertain', confidence:0.2, reason:'主体不明'}, conflict:false}];
+            return skuAnomalies(a);
+        }''')
+        self.assertTrue(any('蓝色' in note and '其他 SKU' in note for note in notes))
+        self.assertTrue(any('低置信度未采纳' in note and '未确定' in note for note in notes))
+        self.retain('dual-evidence-identity')
+
+    def test_unfinished_matching_selection_and_shop_tooltip(self):
+        self.seed([dict(sku_id='unfinished', sku_name='无图规格')])
+        self.begin()
+        row = self.page.locator('#groupDetail .sku-evidence-card').first
+        expect(row.locator('.matching-tags')).to_have_count(0)
+        expect(row.locator('.sku-anomalies')).to_contain_text('匹配未完成')
+        box = row.get_by_role('checkbox')
+        tip = row.locator('.shop-tip')
+        tip.focus()
+        expect(tip.locator('[role=tooltip]')).to_be_visible()
+        self.page.keyboard.press('Escape')
+        expect(tip.locator('[role=tooltip]')).to_be_hidden()
+        self.assertFalse(box.is_checked())
+        row.locator('h4').click()
+        self.assertTrue(box.is_checked())
+        self.retain('unfinished-matching-and-tooltip')
+
+    def test_parent_add_paging_detail_and_cancel(self):
+        self.seed([dict(sku_id=f'p{i:02}', sku_name=f'规格 {i:02} #P{i:02}#') for i in range(35)])
+        self.begin()
+        self.page.locator('#parentTab').click()
+        before = self.service.get(self.aid)
+        self.button('添加至当前组').click()
+        dialog = self.page.locator('#parentAddDialog')
+        first = dialog.locator('.parent-member').first
+        box = first.get_by_role('checkbox')
+        first.get_by_role('button', name='详情').click()
+        expect(self.page.locator('#skuGroupDetailDialog')).to_be_visible()
+        self.page.locator('#skuGroupDetailDialog').get_by_role('button', name='关闭').click()
+        self.assertFalse(box.is_checked())
+        first.locator('span').first.click()
+        expect(dialog.locator('#parentAddCount')).to_contain_text('已选 1')
+        dialog.locator('#parentAddNext').click()
+        dialog.locator('.parent-member').first.locator('span').first.click()
+        expect(dialog.locator('#parentAddCount')).to_contain_text('已选 2')
+        dialog.locator('#parentAddQuery').fill('no-such-member')
+        expect(dialog.locator('#parentAddCount')).to_contain_text('已选 2')
+        dialog.get_by_role('button', name='取消').click()
+        self.assertEqual(before, self.service.get(self.aid))
+        self.button('添加至当前组').click()
+        expect(dialog.locator('#parentAddCount')).to_contain_text('已选 0')
+        dialog.get_by_role('button', name='取消').click()
+        self.retain('parent-add-paging')
+
     def test_many_members_unified_edit_search_add_and_viewports(self):
         own = dict(product_picture("red"), source=SKU_IMAGE_OWN)
         self.seed([dict(sku_id=f"s{i:02}", sku_name=f"规格 {i:02} #A#", sku_price=5,
@@ -67,12 +126,21 @@ class TwoLevelBrowserTests(unittest.TestCase):
                   [dict(sku_id="outside", sku_name="其他规格 #B#", sku_price=8)],
                   image=product_picture("blue"))
         self.begin()
+        draft = self.service.get(self.aid)
+        target = next(g for g in draft['groups'] if g['members'][0]['sku_id'] == 's00')
+        in_target = {m['sku_id'] for m in target['members']}
+        refs = [m for m in draft['members'] if m['sku_id'].startswith('s') and m['sku_id'] not in in_target]
+        if refs:
+            self.service.edit_skus(self.aid, 'move', refs, target['id'])
+        self.service.save_draft(self.aid)
+        self.page.reload()
+        expect(self.page.locator('#reviewPage')).to_be_visible()
         expect(self.page.locator(".sku-evidence-card")).to_have_count(34)
         expect(self.page.locator('[data-density="detail"]')).to_have_attribute("aria-pressed", "true")
         expect(self.page.locator("#groupDetail")).not_to_contain_text("组销量")
         for removed in ("匹配 SKU 名称", "区间销量", "观测时间", "完整观测", "库存："):
             expect(self.page.locator("#groupDetail")).not_to_contain_text(removed)
-        self.assertTrue(self.page.locator("#groupDetail").evaluate("e=>e.scrollHeight>e.clientHeight"))
+        self.assertTrue(self.page.locator("#groupDetail .sku-members").evaluate("e=>e.scrollHeight>e.clientHeight"))
         self.assertEqual("contain", self.page.locator("#products img").first.evaluate("e=>getComputedStyle(e).objectFit"))
         self.retain("detail-1920x1080")
         self.page.locator('[data-density="compact"]').click()
@@ -85,7 +153,8 @@ class TwoLevelBrowserTests(unittest.TestCase):
         self.page.get_by_role("checkbox", name="选择 SKU s01", exact=True).check()
         before = self.service.get(self.aid)
         self.button("移出当前组").click()
-        expect(self.page.locator("#skuOperationImpact")).to_contain_text("2 个 SKU")
+        expect(self.page.locator("#skuOperationTitle")).to_have_text("移出当前组")
+        expect(self.page.locator("#skuOperationImpact")).to_be_empty()
         self.page.locator("#skuOperationDialog").get_by_role("button", name="取消", exact=True).click()
         self.assertEqual(before, self.service.get(self.aid))
         self.button("移出当前组").click()
@@ -99,10 +168,10 @@ class TwoLevelBrowserTests(unittest.TestCase):
         self.button("添加至当前组").click()
         self.page.locator("#addQuery").fill("outside")
         self.page.get_by_role("checkbox", name="添加 SKU outside", exact=True).check()
-        self.button("将所选 SKU 添加到当前子层").click()
-        self.execute()
-        expect(self.page.locator(".sku-evidence-card")).to_have_count(3)
-        expect(self.page.locator('[data-sku="outside"]')).to_contain_text("同次商品主图代填，非 SKU 专图")
+        self.button("确认添加").click()
+        expect(self.page.locator('#addDialog')).not_to_be_visible()
+        expect(self.page.locator("#groupDetail .sku-evidence-card")).to_have_count(3)
+        expect(self.page.locator('#groupDetail [data-sku="outside"]')).to_contain_text("同次商品主图代填，非 SKU 专图")
         self.assertEqual(35, sum(len(g["members"]) for g in self.service.get(self.aid)["groups"]))
         self.page.get_by_role("checkbox", name="选择 SKU s00", exact=True).check()
         self.button("移动至其他组").click()
@@ -135,15 +204,16 @@ class TwoLevelBrowserTests(unittest.TestCase):
         self.page.locator("#parentSearch").fill("")
         self.retain("parent-215-1920x1080")
         self.button("移出当前组").click()
-        expect(self.page.locator("#skuOperationImpact")).to_contain_text("2 个子层")
+        expect(self.page.locator("#skuOperationTitle")).to_have_text("移出当前组")
+        expect(self.page.locator("#skuOperationImpact")).to_be_empty()
         self.page.locator("#skuOperationDialog").get_by_role("button", name="取消").click()
         expect(self.page.locator("#parentSelectionCount")).to_contain_text("已选 2")
         self.button("移出当前组").click()
         self.execute()
         expect(self.page.locator("#parentSelectionCount")).to_contain_text("已选 0")
         draft = self.service.get(self.aid)
-        self.assertEqual(215, len(draft["parent_groups"]))
-        self.assertTrue(all(len(parent["children"]) == 1 for parent in draft["parent_groups"]))
+        self.assertEqual(214, len(draft["parent_groups"]))
+        self.assertEqual(1, sum(len(parent["children"]) == 2 for parent in draft["parent_groups"]))
         self.page.locator("#childTab").click()
         expect(self.page.locator("#skuSelectionCount")).to_contain_text("已选 2")
         self.page.locator("#parentTab").click()

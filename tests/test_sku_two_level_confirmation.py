@@ -5,10 +5,21 @@ import copy
 import test_sku_drafts
 from bestseller_monitor.analysis import AnalysisService
 from bestseller_monitor.sku_grouping import identity
-from bestseller_monitor.sku_confirmation import ensure_parent_groups
+from bestseller_monitor.sku_confirmation import ensure_parent_groups, record_program_results
 
 
 class ParentEvidenceTests(unittest.TestCase):
+    def test_unknown_candidate_cannot_be_recorded_as_zero_matches(self):
+        members = [dict(shop_key='s', offer_id='o', sku_id=str(i), product_name='p',
+                        raw_sku_name='', matching_input={}, matching_state='judged') for i in range(3)]
+        members[0]['dual_judgments'] = [
+            dict(member=identity(members[1]), child=dict(relation='different', confidence=.9)),
+            dict(member=identity(members[2]), child=dict(relation='uncertain', confidence=.9)),
+        ]
+        snapshot = dict(members=members, groups=[dict(id=str(i), members=[m]) for i, m in enumerate(members)])
+        record_program_results(snapshot)
+        self.assertNotIn('program_match', members[0])
+
     def test_conflicts_missing_pairs_and_overlaps_are_conservative_and_stable(self):
         refs = [dict(shop_key='shop', offer_id='offer', sku_id=str(i)) for i in range(4)]
         evidence = [(identity(refs[a]), identity(refs[b]), same) for a, b, same in
@@ -86,6 +97,11 @@ class TwoLevelConfirmationTests(unittest.TestCase):
                                dict(sku_id='g', sku_name='绿 #B#', sku_stock=stock)])
         return self.service.start('2026-09-07', '2026-09-14')
 
+    def start_with_manual_pair(self):
+        draft = self.start()
+        first, second = draft['groups'][:2]
+        return self.service.edit_skus(draft['id'], 'move', second['members'], first['id'])
+
     def test_parent_confirmation_gate_save_restore_and_transfer(self):
         d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
         self.service.confirm_groups(aid, ids)
@@ -104,7 +120,7 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         self.assertFalse(d['confirmation_gate']['ready'])
 
     def test_bulk_split_is_atomic_and_preserves_member_order(self):
-        d = self.start(); aid = d['id']; group = next(g for g in d['groups'] if len(g['members']) == 2)
+        d = self.start_with_manual_pair(); aid = d['id']; group = next(g for g in d['groups'] if len(g['members']) == 2)
         refs = group['members']; before = self.service.get(aid)
         with self.assertRaises(ValueError):
             self.service.edit_skus(aid, 'move', refs + [dict(shop_key='missing', offer_id='x', sku_id='x')], d['groups'][0]['id'])
@@ -115,8 +131,63 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         parent = next(p for p in d['parent_groups'] if p['id'] == new['parent_id'])
         self.assertEqual([new['id']], parent['children'])
         self.assertFalse(parent['confirmed'])
-        self.assertEqual('A · 杯子 · 红 #A#', new['name'])
+        first_member = next(m for m in d['members'] if identity(m) == identity(refs[-1]))
+        self.assertIn(first_member['raw_sku_name'], new['name'])
         self.assertEqual(3, sum(len(g['members']) for g in d['groups']))
+
+    def test_remove_children_from_multiple_parents_creates_one_parent_and_persists(self):
+        d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
+        self.service.confirm_groups(aid, ids)
+        d = self.service.edit_parent_groups(aid, 'create', [ids[0]])
+        d = self.service.edit_parent_groups(aid, 'create', [ids[1]])
+        old_parents = {p['id'] for p in d['parent_groups']}
+        d = self.service.edit_parent_groups(aid, 'remove', ids[::-1])
+        self.assertEqual(1, len(d['parent_groups']))
+        parent = d['parent_groups'][0]
+        self.assertNotIn(parent['id'], old_parents)
+        self.assertEqual(ids[::-1], parent['children'])
+        self.assertEqual(next(g['name'] for g in d['groups'] if g['id'] == ids[-1]), parent['name'])
+        self.assertFalse(parent['confirmed'])
+        self.assertTrue(all(g['confirmed'] for g in d['groups']))
+        saved = self.service.save_draft(aid)
+        restarted = AnalysisService(self.service.config, running=lambda: False)
+        self.assertEqual(saved['parent_groups'], restarted.get(aid)['parent_groups'])
+
+    def test_remove_child_invalidates_original_parent_and_preserves_child_confirmation(self):
+        d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
+        self.service.confirm_groups(aid, ids)
+        d = self.service.edit_parent_groups(aid, 'create', ids)
+        original = d['parent_groups'][0]['id']
+        self.service.edit_parent_groups(aid, 'confirm', [original])
+        d = self.service.edit_parent_groups(aid, 'remove', [ids[0]])
+        self.assertEqual(2, len(d['parent_groups']))
+        by_id = {p['id']: p for p in d['parent_groups']}
+        self.assertEqual(ids[1:], by_id[original]['children'])
+        self.assertTrue(all(not p['confirmed'] for p in by_id.values()))
+        self.assertTrue(all(g['confirmed'] for g in d['groups']))
+
+    def test_new_group_display_codes_are_unique_retired_and_persisted(self):
+        d = self.start(); aid = d['id']
+        if not any(len(g['members']) == 2 for g in d['groups']):
+            first, second = d['groups'][:2]
+            d = self.service.edit_skus(aid, 'move', second['members'], first['id'])
+        original = next(g for g in d['groups'] if len(g['members']) == 2)
+        d = self.service.edit_skus(aid, 'split', [original['members'][0]])
+        created = next(g for g in d['groups'] if g['id'].startswith('sku-manual-'))
+        code = created['display_code']
+        parent = next(p for p in d['parent_groups'] if p['id'] == created['parent_id'])
+        self.assertRegex(code, r'^[A-Za-z0-9]{1,4}$')
+        self.assertRegex(parent['display_code'], r'^[A-Za-z0-9]{1,4}$')
+        self.assertNotEqual(code, parent['display_code'])
+        d = self.service.edit_skus(aid, 'move', created['members'], original['id'])
+        original = next(g for g in d['groups'] if g['id'] == original['id'])
+        d = self.service.edit_skus(aid, 'split', [original['members'][0]])
+        replacement = next(g for g in d['groups'] if g['id'].startswith('sku-manual-'))
+        self.assertNotEqual(code, replacement['display_code'])
+        saved = self.service.save_draft(aid)
+        restarted = AnalysisService(self.service.config, running=lambda: False).get(aid)
+        self.assertEqual(saved['groups'], restarted['groups'])
+        self.assertEqual(saved['parent_groups'], restarted['parent_groups'])
 
     def test_parent_atomicity_transfer_cleanup_and_withdraw(self):
         d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
@@ -133,17 +204,18 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         self.service.confirm_groups(aid, ids)
         self.service.edit_parent_groups(aid, 'confirm', pids)
         d = self.service.edit_parent_groups(aid, 'move', [ids[0]], pids[1])
-        self.assertEqual(1, len(d['parent_groups']))
-        self.assertEqual(ids[::-1], d['parent_groups'][0]['children'])
+        self.assertEqual(len(ids) - 1, len(d['parent_groups']))
+        moved_parent = next(p for p in d['parent_groups'] if p['id'] == pids[1])
+        self.assertEqual([ids[1], ids[0]], moved_parent['children'])
         self.assertTrue(all(g['confirmed'] for g in d['groups']))
-        self.assertFalse(d['parent_groups'][0]['confirmed'])
+        self.assertFalse(moved_parent['confirmed'])
         self.service.edit_parent_groups(aid, 'confirm', [pids[1]])
         d = self.service.withdraw_groups(aid, [ids[0]])
-        self.assertFalse(d['parent_groups'][0]['confirmed'])
+        self.assertFalse(next(p for p in d['parent_groups'] if p['id'] == pids[1])['confirmed'])
         self.assertFalse(d['confirmation_gate']['ready'])
 
     def test_edit_invalidates_both_parents_and_names_follow_join_order(self):
-        d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
+        d = self.start_with_manual_pair(); aid = d['id']; ids = [g['id'] for g in d['groups']]
         for gid in ids:
             d = self.service.edit_parent_groups(aid, 'create', [gid])
         self.service.confirm_groups(aid, ids)
@@ -188,15 +260,12 @@ class TwoLevelConfirmationTests(unittest.TestCase):
 
     def test_reliable_program_result_survives_manual_moves(self):
         d=self.start();aid=d['id']
-        grouped=next(g for g in d['groups'] if len(g['members'])==2)
-        member=next(m for m in d['members'] if identity(m)==identity(grouped['members'][0]))
-        self.assertEqual(1, member['program_match']['count'])
-        singleton=next(g for g in d['groups'] if len(g['members'])==1)
-        lone=next(m for m in d['members'] if identity(m)==identity(singleton['members'][0]))
-        self.assertEqual(0, lone['program_match']['count'])
-        d=self.service.edit_skus(aid,'move',[grouped['members'][0]],singleton['id'])
+        member=d['members'][0]
+        self.assertNotIn('program_match', member)
+        source, target = d['groups'][:2]
+        d=self.service.edit_skus(aid,'move',source['members'],target['id'])
         after=next(m for m in d['members'] if identity(m)==identity(member))
-        self.assertEqual(member['program_match'],after['program_match'])
+        self.assertNotIn('program_match', after)
 
     def test_legacy_exclusion_group_collision_does_not_block_new_manual_shared_decision(self):
         d=self.start();aid=d['id'];g=next(g for g in d['groups'] if len(g['members'])==1)
@@ -270,7 +339,7 @@ class TwoLevelConfirmationTests(unittest.TestCase):
     def test_new_analysis_drops_stale_program_zero_after_new_candidate_arrives(self):
         self.observe('2026-09-14', [dict(sku_id='a', sku_name='#A#', sku_stock=80)])
         d = self.service.start('2026-09-07', '2026-09-14')
-        self.assertEqual(0, d['members'][0]['program_match']['count'])
+        self.assertNotIn('program_match', d['members'][0])
         self.service.confirm_groups(d['id'], [d['groups'][0]['id']])
         self.service.save_draft(d['id'])
         self.observe('2026-09-14', [dict(sku_id='a', sku_name='#A#', sku_stock=80),

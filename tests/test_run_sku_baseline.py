@@ -53,7 +53,7 @@ class BaselineFixtures:
         self.assertEqual(report['members'], 3)
         self.assertEqual(report['http_calls'], 0)
         result = json.loads((self.root / 'run/sets/set-1/result.json').read_text(encoding='utf-8'))
-        self.assertEqual(sorted(len(g['members']) for g in result['snapshot']['groups']), [1, 2])
+        self.assertEqual(sorted(len(g['members']) for g in result['snapshot']['groups']), [1, 1, 1])
         self.assertFalse(result['complete'])
         self.assertEqual(source.read_bytes(), before)
 
@@ -92,6 +92,13 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
 
     def fixtures(self, judgments, recommendations=None, usage=None):
         path = self.root / 'responses.json'
+        judgments = copy.deepcopy(judgments)
+        for response in judgments:
+            value = response.get('value', {})
+            if 'same' in value:
+                level = dict(relation='same' if value['same'] else 'different',
+                             confidence=value['confidence'], reason=value['reason'])
+                response['value'] = dict(child=level, parent=dict(level))
         data = dict(usage=usage if usage is not None else dict(prompt_tokens=100, completion_tokens=20,
                     prompt_cache_hit_tokens=10, prompt_cache_miss_tokens=90),
                     responses=dict(judgment=judgments, recommendation=recommendations or []))
@@ -115,10 +122,10 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
     def test_ambiguous_uncoded_member_uses_production_recommendation(self):
         source = self.manifest([self.image_member('a', '#A#'), self.image_member('b', '#B#'), self.image_member('n')])
         positive = dict(value=dict(same=True, confidence=.95, reason='candidate same shape'))
-        responses = self.fixtures([positive, positive], [dict(value=dict(group_id=None, reason='two legal candidates'))])
+        responses = self.fixtures([positive, positive, positive], [dict(value=dict(group_id=None, reason='two legal candidates'))])
         report = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses)
         ledger = json.loads((self.root / 'run/requests.json').read_text(encoding='utf-8'))
-        self.assertEqual([r['kind'] for r in ledger], ['verify', 'judgment', 'judgment', 'verify', 'recommendation'])
+        self.assertEqual([r['kind'] for r in ledger], ['verify', 'judgment', 'judgment', 'judgment', 'verify', 'recommendation'])
         result = json.loads((self.root / 'run/sets/set-1/result.json').read_text(encoding='utf-8'))
         self.assertEqual(len(result['snapshot']['groups']), 3)
         tasks = list(result['snapshot']['model_tasks'].values())
@@ -147,7 +154,7 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
     def test_resume_reuses_completed_null_recommendation_without_paid_repeats(self):
         source = self.manifest([self.image_member('a', '#A#'), self.image_member('b', '#B#'), self.image_member('n')])
         positive = dict(value=dict(same=True, confidence=.95, reason='candidate'))
-        responses = self.fixtures([positive, positive], [dict(value=dict(group_id=None, reason='ambiguous'))])
+        responses = self.fixtures([positive, positive, positive], [dict(value=dict(group_id=None, reason='ambiguous'))])
         first = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses)
         second = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=responses, resume=True)
         self.assertEqual(second['http_calls'], first['http_calls'])
@@ -390,8 +397,9 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
         data = json.loads(source.read_text())
         data['sets'][0]['manual'] = dict(confirmed_applicable=True, provenance='user-confirmed synthetic constraint', snapshot=saved)
         source.write_text(json.dumps(data), encoding='utf-8')
-        report = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=self.fixtures([]))
-        self.assertEqual(report['http_calls'], 0)
+        report = runner.run(source, self.config, self.root / 'run', mode='offline',
+                            fixtures=self.fixtures([dict(value=dict(same=True, confidence=.95, reason='same subject'))]))
+        self.assertEqual(report['http_calls'], 2)
         result = json.loads((self.root / 'run/sets/set-1/result.json').read_text(encoding='utf-8'))
         self.assertEqual(len(result['snapshot']['groups']), 2)
         data['sets'][0]['manual']['confirmed_applicable'] = False
@@ -622,7 +630,7 @@ class ModelFlowTests(BaselineFixtures, unittest.TestCase):
         runner.run(source, self.config, self.root / 'precheck')
         checked = json.loads((self.root / 'precheck/sets/set-1/result.json').read_text(encoding='utf-8'))
         target = next(g['id'] for g in checked['snapshot']['groups'] if g['merchant_codes'] == ['A'])
-        response = self.fixtures([positive, positive], [dict(value=dict(group_id=target, reason='selected visual candidate'))])
+        response = self.fixtures([positive, positive, positive], [dict(value=dict(group_id=target, reason='selected visual candidate'))])
         report = runner.run(source, self.config, self.root / 'run', mode='offline', fixtures=response)
         result = json.loads((self.root / 'run/sets/set-1/result.json').read_text(encoding='utf-8'))
         self.assertEqual(sorted(len(g['members']) for g in result['snapshot']['groups']), [1, 2])

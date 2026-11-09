@@ -8,75 +8,14 @@ from .sku_lifecycle import ModelWork
 from .matching import ImageJudge, digest, scored_pairs
 from .sku_grouping import identity, refresh
 
-RULE_VERSION = "sku-physical-object-v1"
+RULE_VERSION = "sku-dual-layer-v2-child-0.8-parent-0.5"
 # 八票全部开放后这里不再挂「尚未开放」的说明；保留字段供页面统一渲染（票 08 收口）。
 LIMITATIONS: list[str] = []
 
 
-def _main_image_only_products(members):
-    """Find multi-SKU products whose SKUs all use only the product main image."""
-    by_product = defaultdict(list)
-    for member in members:
-        by_product[(member["shop_key"], member["offer_id"])].append(member)
-    result = {}
-    for product, product_members in by_product.items():
-        ordered = sorted(product_members, key=identity)
-        if len(ordered) > 1 and all(
-            member.get("image_source") == "product_main_same_observation"
-            and member.get("image_data")
-            for member in ordered
-        ):
-            result[product] = ordered
-    return result
-
-
-def _comparison_members(group, members, fallback_products):
-    """Return one comparison SKU for fallback-only products, preserving other products."""
-    by_product = defaultdict(list)
-    for ref in group["members"]:
-        key = identity(ref)
-        if key in members:
-            member = members[key]
-            by_product[(member["shop_key"], member["offer_id"])].append(key)
-    result = []
-    for product in sorted(by_product):
-        keys = sorted(by_product[product])
-        fallback = fallback_products.get(product)
-        if fallback:
-            representative = identity(fallback[0])
-            result.append(representative if representative in keys else keys[0])
-        else:
-            result.extend(keys)
-    return result
-
-
-def _merge_main_image_only_siblings(snapshot, fallback_products):
-    """Join fallback-only product SKUs after representative matching finishes."""
-    excluded = {frozenset(pair) for pair in snapshot.get("excluded", [])}
-    for product_members in fallback_products.values():
-        representative = identity(product_members[0])
-        target = next((group for group in snapshot["groups"]
-                       if any(identity(ref) == representative for ref in group["members"])), None)
-        if target is None or target.get("manual_membership") or target.get("excluded_group"):
-            continue
-        for sibling in product_members[1:]:
-            sibling_key = identity(sibling)
-            source = next((group for group in snapshot["groups"]
-                           if any(identity(ref) == sibling_key for ref in group["members"])), None)
-            if source is None or source is target or source.get("manual_membership") or source.get("excluded_group"):
-                continue
-            if len(source["members"]) != 1:
-                continue
-            if any(frozenset((sibling_key, other)) in excluded
-                   for other in (identity(ref) for ref in target["members"])):
-                continue
-            target["members"].append(source["members"].pop())
-            target["confirmed"] = False
-            target["same_product_grouping"] = True
-            sibling["added_to_group"] = True
-            sibling["matching_state"] = "image_rule"
-            sibling["grouping_basis"] = "商品内默认同款"
-            sibling["matching_note"] = "同商品多 SKU 均无专属图；跨商品判断仅使用第一个 SKU"
+def _comparison_members(group, members):
+    """Every member must have its own supporting comparison."""
+    return [identity(ref) for ref in group["members"] if identity(ref) in members]
 
 def evidence_version(member):
     return digest([identity(member), member.get("product_name"), member.get("raw_sku_name"), member["matching_input"], member.get("image_hash"),
@@ -91,8 +30,18 @@ def _legal(snapshot, left, right):
         return False
     if any(frozenset(pair) == frozenset((a, b)) for pair in snapshot.get("excluded", [])):
         return False
+    return True
+
+
+def _child_legal(snapshot, left, right):
     ca, cb = left.get("merchant_code"), right.get("merchant_code")
-    return not (ca and cb)  # both equal and different codes belong to code/manual rules
+    return _legal(snapshot, left, right) and not (ca and cb and ca != cb)
+
+
+def _comparison_legal(snapshot, left, right):
+    a, b = identity(left), identity(right)
+    excluded = set(snapshot.get("excluded_skus", []))
+    return a != b and a not in excluded and b not in excluded
 
 
 def _finish(snapshot):
@@ -116,33 +65,48 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
     from .sku_recommendations import apply as apply_recommendations, preserve_history
     snapshot["limitations"] = list(LIMITATIONS)
     members = {identity(m): m for m in snapshot["members"]}
+    for member in members.values():
+        member["dual_judgments"] = []
+        member["image_judgments"] = []
+        member.pop("same_code_differences", None)
     groups = list(snapshot["groups"])
     group_of = {identity(ref): g for g in groups for ref in g["members"]}
     protected = {identity(ref) for g in groups if g.get("manual_membership") or g.get("excluded_group") for ref in g["members"]}
+    previous_members = {identity(m): m for m in (previous_snapshot or {}).get("members", [])}
+    for key in protected:
+        old = previous_members.get(key)
+        if not old or evidence_version(old) != evidence_version(members[key]):
+            continue
+        for judgment in old.get("dual_judgments", []):
+            other = judgment.get("member")
+            if (other not in protected or other not in previous_members
+                    or group_of.get(other) is not group_of[key]
+                    or evidence_version(previous_members[other]) != evidence_version(members[other])):
+                continue
+            pair = digest(dict(evidence=sorted((evidence_version(members[key]), evidence_version(members[other]))),
+                               analysis=[snapshot["start"], snapshot["end"]]))
+            result = work.completed_result("judgment", dict(pair=pair, rule=RULE_VERSION), RULE_VERSION)
+            if result is None or judgment.get("child") != result["child"] or judgment.get("parent") != result["parent"]:
+                continue
+            members[key]["dual_judgments"].append(dict(judgment, cached=True, historical=True))
+            members[key]["image_judgments"].extend(
+                dict(item, cached=True, historical=True) for item in old.get("image_judgments", [])
+                if item.get("member") == other)
     for key, m in members.items():
         if key in protected or m.get("matching_state") == "pending_candidates":
             continue
         if not m.get("image_data"):
-            if not m.get("merchant_code"):
-                m.update(matching_state="missing_image", matching_note="缺少图片证据；暂时独立，可人工处理")
-        elif not m.get("merchant_code"):
+            m.update(matching_state="missing_image", matching_note="缺少图片证据；暂时独立，可人工处理")
+        else:
             m.update(matching_state="unjudged", matching_note="尚未完成图文判断；暂时独立")
     options = snapshot.setdefault("matching_options", {})
     if config:
         options.update(candidates=config.candidates, min_score=config.min_score,
                       sku_name_recall=config.sku_name_recall)
     for key, m in members.items():
-        if key not in protected and not m.get("image_data") and not m.get("merchant_code"):
+        if key not in protected and not m.get("image_data"):
             work.record("judgment", dict(member=key, evidence=evidence_version(m), rule=RULE_VERSION), [key], "missing_evidence")
-    fallback_products = _main_image_only_products(list(members.values()))
-    fallback_representatives = {
-        identity(product_members[0])
-        for product_members in fallback_products.values()
-    }
-    eligible = sorted((m for m in members.values()
-                       if m.get("image_data")
-                       and ((m.get("shop_key"), m.get("offer_id")) not in fallback_products
-                            or identity(m) in fallback_representatives)), key=identity)
+    eligible = sorted((m for m in members.values() if m.get("image_data")), key=identity)
     judge = ImageJudge(config) if config and config.mode != "disabled" else None
     positive = {}
     negative = set()
@@ -158,7 +122,7 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
             protected = {identity(ref) for g in snapshot["groups"] if g.get("manual_membership") or g.get("excluded_group") for ref in g["members"]}
         left, right = eligible[i], eligible[j]
         a, b = identity(left), identity(right)
-        if group_of[a] is group_of[b] or (a in protected and b in protected) or not _legal(snapshot, left, right):
+        if group_of[a] is group_of[b] or not _comparison_legal(snapshot, left, right):
             continue
         pair = digest(dict(evidence=sorted((evidence_version(left), evidence_version(right))),
                            analysis=[snapshot["start"], snapshot["end"]]))
@@ -171,25 +135,40 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
             continue
         if reload_manual:
             reload_manual()
-        if result["confidence"] > .5:
-            parent_evidence.append((a, b, bool(result["same"])))
-        if result["confidence"] < .8:
+        child, parent = result["child"], result["parent"]
+        conflict = child["relation"] == "same" and parent["relation"] == "different"
+        for key, other in ((a, b), (b, a)):
+            members[key].setdefault("dual_judgments", []).append(dict(
+                member=other, child=child, parent=parent, conflict=conflict, cached=cached))
+        if conflict:
+            uncertain_pairs.add(frozenset((a, b)))
+            for key in (a, b):
+                if key not in protected:
+                    members[key].update(matching_state="pending", matching_note="两级判断冲突；暂时独立")
+            continue
+        if parent["relation"] != "uncertain" and parent["confidence"] >= .5:
+            parent_evidence.append((a, b, parent["relation"] == "same"))
+        if child["relation"] == "same" and child["confidence"] >= .8 and (parent["relation"] == "uncertain" or parent["confidence"] < .5):
+            parent_evidence.append((a, b, True))
+        if child["relation"] == "uncertain" or child["confidence"] < .8:
             uncertain_pairs.add(frozenset((a, b)))
             for key in (a, b):
                 if key not in protected:
                     members[key].update(matching_state="pending", matching_note="图文证据不确定；暂时独立")
             continue
-        if not _legal(snapshot, left, right):
+        if not _child_legal(snapshot, left, right):
             continue
         edge = frozenset((a, b))
-        if result["same"]:
-            reason = result.get("reason") or "主体实物图文判断同款（忽略颜色、包装与销售件数差异）"
+        if child["relation"] == "same":
+            reason = child["reason"]
             positive[edge] = dict(reason=reason, cached=cached, pair=pair)
             for key, other in ((a, b), (b, a)):
                 members[key].setdefault("image_judgments", []).append(dict(member=other, **positive[edge]))
         else:
             negative.add(edge)
             for key in (a, b):
+                if left.get("merchant_code") and left.get("merchant_code") == right.get("merchant_code"):
+                    members[key].setdefault("same_code_differences", []).append(b if key == a else a)
                 if key not in protected:
                     members[key].update(matching_state="judged", matching_note="已完成图文判断：该候选非同款")
     if reload_manual:
@@ -208,6 +187,28 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
             if key not in protected:
                 failed_members.add(key)
                 members[key].update(matching_state="pending", matching_note=error + "；图文判断未完成；暂时独立")
+    all_members = sorted(members.values(), key=identity)
+    recalled = scored_pairs(all_members, options.get("candidates", 12),
+                            sku_name_recall=options.get("sku_name_recall", True))
+    missing_pairs = {pair for pair, score in recalled.items() if score >= options.get("min_score", 0)}
+    by_code = defaultdict(list)
+    for i, member in enumerate(all_members):
+        if member.get("merchant_code"):
+            by_code[member["merchant_code"]].append(i)
+    for indexes in by_code.values():
+        missing_pairs.update((i, j) for n, i in enumerate(indexes) for j in indexes[n + 1:]
+                             if not all_members[i].get("image_data") or not all_members[j].get("image_data"))
+    for i, j in missing_pairs:
+        left, right = all_members[i], all_members[j]
+        if left.get("image_data") and right.get("image_data"):
+            continue
+        a, b = identity(left), identity(right)
+        if group_of[a] is group_of[b] or not _child_legal(snapshot, left, right):
+            continue
+        for key in (a, b):
+            if key not in protected and members[key].get("image_data"):
+                failed_members.add(key)
+                members[key].update(matching_state="pending", matching_note="候选缺少图片证据；暂时独立")
     # Unknown new alternatives cannot negate an existing, still-valid result.
     # Evidence, rule/model cache validity and current human legality must all hold.
     previous_members = {identity(m): m for m in (previous_snapshot or {}).get("members", [])}
@@ -238,12 +239,14 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         keys = sorted(component)
         if len(keys) < 3:
             continue
-        if any(members[k].get("merchant_code") or k in protected
+        if component & failed_members:
+            continue
+        if any(k in protected
                or len(group_of[k]["members"]) != 1
                or any(group_of[k].get(flag) for flag in ("confirmed", "adjusted", "manual_membership", "excluded_group"))
                for k in keys):
             continue
-        if any(frozenset((a, b)) not in positive or not _legal(snapshot, members[a], members[b])
+        if any(frozenset((a, b)) not in positive or not _child_legal(snapshot, members[a], members[b])
                for i, a in enumerate(keys) for b in keys[i + 1:]):
             continue
         unresolved = set(failed_pairs) | uncertain_pairs
@@ -275,13 +278,10 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         for target in groups:
             if target is source or target.get("excluded_group"):
                 continue
-            if member.get("merchant_code") and not target.get("manual_membership"):
-                continue  # coded groups anchor automatic no-code arrivals, not the reverse
-            others = _comparison_members(target, members, fallback_products)
+            others = _comparison_members(target, members)
             if key in failed_members and not valid_history(key, target):
                 continue
-            if (any(frozenset((key, other)) in positive for other in others)
-                and all(_legal(snapshot, member, members[other]) and frozenset((key, other)) not in negative for other in others)):
+            if others and all(_child_legal(snapshot, member, members[other]) and frozenset((key, other)) in positive for other in others):
                 targets.append(target)
         if len(targets) > 1:
             member.update(candidate_groups=sorted(g["id"] for g in targets), matching_state="pending_candidates",
@@ -293,22 +293,18 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         member = members[key]
         source, target = group_of[key], proposals[key]
         # A coded group is an anchor, not a way to pull a multi-candidate SKU.
-        target_ids = _comparison_members(target, members, fallback_products)
+        target_ids = _comparison_members(target, members)
         if len(source["members"]) != 1 or not target["members"]:
             continue
         if key in moved or any(members[other].get("matching_state") == "pending_candidates" for other in target_ids):
             continue
         if any(other in failed_members for other in target_ids) and not valid_history(key, target):
             continue
-        if target.get("merchant_codes") and member.get("merchant_code"):
-            continue
-        if member.get("merchant_code") and not target.get("manual_membership"):
-            continue  # the unencoded side will join this coded anchor instead
-        if not all(_legal(snapshot, member, members[other]) and frozenset((key, other)) not in negative for other in target_ids):
+        if not all(_child_legal(snapshot, member, members[other]) and frozenset((key, other)) in positive for other in target_ids):
             continue
         retained = (key in failed_members and valid_history(key, target)
                     and preserve_history(snapshot, member, previous_members[key], target, work,
-                                      comparison_members=lambda group: _comparison_members(group, members, fallback_products)))
+                                      comparison_members=lambda group: _comparison_members(group, members)))
         ref = source["members"].pop()
         target["members"].append(ref)
         target["confirmed"] = False
@@ -319,7 +315,6 @@ def _apply(snapshot, config, work, *, stop=None, reload_manual=None, previous_sn
         target["image_grouping"] = True
         moved.add(key)
     apply_recommendations(snapshot, config, stop=stop, reload_manual=reload_manual, work=work,
-                         comparison_members=lambda group: _comparison_members(group, members, fallback_products))
-    _merge_main_image_only_siblings(snapshot, fallback_products)
+                         comparison_members=lambda group: _comparison_members(group, members))
     _finish(snapshot)
     return parent_evidence

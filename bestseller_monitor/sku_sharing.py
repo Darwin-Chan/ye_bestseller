@@ -45,6 +45,9 @@ from bestseller_monitor.merge import open_package
 SKU_FORMAT_VERSION = "sku-v1"
 # 包在 judged-<机器> 库里的相对路径：与旧商品包同库、不同文件（原因见模块文档）。
 SKU_PACKAGE_REL = "data/sku-judgments.db.gz"
+# Old clients overwrite SKU_PACKAGE_REL.  A second, cache-only package survives
+# those publications; manual decisions continue to travel exclusively via v1.
+SKU_DUAL_CACHE_REL = "data/sku-dual-cache.db.gz"
 # 交换区里判断库的目录名前缀：与 judgment_set.REPO_PREFIX 同为 judged-<机器>。
 REPO_PREFIX = "judged-"
 SKU_META_TABLE = "sku_meta"
@@ -118,7 +121,7 @@ _SKU_PACKAGE_SCHEMA = ("\n".join(table.ddl for table in SKU_PACKAGE_TABLES)
 
 
 def build_package(cache: pathlib.Path, store: pathlib.Path, package_path: pathlib.Path, *,
-                  machine_id: str, generated_at: dt.datetime) -> None:
+                  machine_id: str, generated_at: dt.datetime, legacy_only: bool = False) -> None:
     """把本机 SKU 判断集（缓存两张表 + SKU 账本三张表）写成一个包文件（SQLite，`.db` 形态）。
 
     两个源库各自只读打开、单个事务里读完（WAL 下不锁正在跑的分析，也看不见未提交的
@@ -132,6 +135,14 @@ def build_package(cache: pathlib.Path, store: pathlib.Path, package_path: pathli
     if package_path.exists():
         package_path.unlink()
     rows = _read_rows(cache, store)
+    if legacy_only:
+        def legacy_judgment(row):
+            try:
+                value = json.loads(row[3])
+            except (TypeError, ValueError):
+                return False
+            return isinstance(value, dict) and type(value.get("same")) is bool
+        rows["sku_judgments"] = [row for row in rows["sku_judgments"] if legacy_judgment(row)]
     conn = sqlite3.connect(package_path)
     try:
         conn.executescript(_SKU_PACKAGE_SCHEMA)
@@ -317,7 +328,7 @@ def publish(exchange_root: str | pathlib.Path, machine_id: str, cache: str | pat
         package = pathlib.Path(tmp) / "sku-judgments.db"
         try:
             build_package(cache, store, package, machine_id=machine_id,
-                          generated_at=now or dt.datetime.now(CST))
+                          generated_at=now or dt.datetime.now(CST), legacy_only=True)
         except sqlite3.Error as exc:
             # 源库形状不对（列缺了、库坏了）如实报错，不发半个包出去。
             return SkuPublishResult(machine_id, rel, rows, failure=(
@@ -329,6 +340,16 @@ def publish(exchange_root: str | pathlib.Path, machine_id: str, cache: str | pat
         finally:
             conn.close()
         package_gz = pack_gzip(package.read_bytes())
+        dual_package = pathlib.Path(tmp) / "sku-dual-cache.db"
+        try:
+            build_package(cache, pathlib.Path(tmp) / "no-ledger.sqlite", dual_package,
+                          machine_id=machine_id, generated_at=now or dt.datetime.now(CST))
+        except sqlite3.Error as exc:
+            return SkuPublishResult(machine_id, rel, rows, failure=(
+                f"本机双层缓存包读不出来：{exc}\n本机缓存与账本一个字没动，修好后重跑即可发布。"))
+        with contextlib.closing(sqlite3.connect(dual_package)) as dual_conn:
+            dual_digest = package_digest(dual_conn)
+        dual_gz = pack_gzip(dual_package.read_bytes())
 
     published_gz = channel.read_path(SKU_PACKAGE_REL)
     if published_gz is not None:
@@ -338,15 +359,23 @@ def publish(exchange_root: str | pathlib.Path, machine_id: str, cache: str | pat
                 f"远端那份 SKU 判断集是更新的格式版本（{published_digest}，本机只认识 "
                 f"{SKU_FORMAT_VERSION}）：明确不覆盖——先升级本机程序再发布。"
                 "本机缓存与账本一个字没动。"))
-        if state == "ok" and published_digest == digest:
-            return SkuPublishResult(machine_id, rel, rows, digest=digest, published=True,
-                                    unchanged=True, commit=channel.head())
+    dual_published = channel.read_path(SKU_DUAL_CACHE_REL)
+    dual_state, old_dual_digest = _probe_published(dual_published) if dual_published else ("missing", None)
+    if dual_state == "unknown":
+        return SkuPublishResult(machine_id, rel, rows, failure=(
+            f"远端双层缓存格式未知（{old_dual_digest}），明确不覆盖，请先升级本机程序。"))
+    if (published_gz is not None and state == "ok" and published_digest == digest
+            and dual_state == "ok" and old_dual_digest == dual_digest):
+        return SkuPublishResult(machine_id, rel, rows, digest=digest, published=True,
+                                unchanged=True, commit=channel.head())
 
     target = repo / SKU_PACKAGE_REL
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(package_gz)
-        channel.commit(f"judged publish sku {machine_id}", [target])
+        dual_target = repo / SKU_DUAL_CACHE_REL
+        dual_target.write_bytes(dual_gz)
+        channel.commit(f"judged publish sku {machine_id}", [target, dual_target])
         channel.push()
     except (ChannelError, OSError) as exc:
         note = restore_remote(channel)
@@ -389,6 +418,9 @@ class SkuCollectResult:
     failure: str | None = None
     unreachable: bool = False
     note: str | None = None
+    sidecar_digest: str = ""
+    sidecar_rows: dict[str, int] = dataclasses.field(default_factory=dict)
+    sidecar_added: dict[str, int] = dataclasses.field(default_factory=dict)
 
     @property
     def failed(self) -> bool:
@@ -447,9 +479,27 @@ def collect(exchange_root: str | pathlib.Path, machine_id: str, cache: str | pat
             f"判断缓存打不开（{cache}）：{exc}\n"
             "分析程序正在跑的时候收不了 SKU 判断集（它占着缓存的写口），等它跑完再重跑收取。"))
     try:
-        return SkuCollectOutcome(tuple(
-            _collect_one(conn, path, machine=machine, machine_id=machine_id, store=store, now=now)
-            for machine, path in sources))
+        results = []
+        for machine, path in sources:
+            primary = _collect_one(conn, path, machine=machine, machine_id=machine_id, store=store, now=now)
+            if not primary.unreachable and (path / ".git").exists():
+                sidecar = _collect_one(conn, path, machine=machine, machine_id=machine_id,
+                                       store=store, now=now, package_rel=SKU_DUAL_CACHE_REL,
+                                       cache_only=True, pull=False)
+                if sidecar.failure:
+                    primary = dataclasses.replace(primary, failure="\n".join(filter(None, (primary.failure, sidecar.failure))))
+                elif sidecar.digest:
+                    added = dict(primary.added)
+                    if not sidecar.skipped:
+                        for name, count in sidecar.added.items():
+                            added[name] = added.get(name, 0) + count
+                    primary = dataclasses.replace(primary, added=added,
+                                                  skipped=primary.skipped and sidecar.skipped,
+                                                  sidecar_digest=sidecar.digest,
+                                                  sidecar_rows=sidecar.rows,
+                                                  sidecar_added=sidecar.added)
+            results.append(primary)
+        return SkuCollectOutcome(tuple(results))
     finally:
         conn.close()
 
@@ -508,22 +558,24 @@ def _read_package_rows(package: sqlite3.Connection) -> dict[str, tuple[tuple[str
 
 def _collect_one(conn: sqlite3.Connection, repo: pathlib.Path, *,
                  machine: str, machine_id: str, store: pathlib.Path,
-                 now: dt.datetime | None) -> SkuCollectResult:
-    rel = f"{repo.name}/{SKU_PACKAGE_REL}"
+                 now: dt.datetime | None, package_rel: str = SKU_PACKAGE_REL,
+                 cache_only: bool = False, pull: bool = True) -> SkuCollectResult:
+    rel = f"{repo.name}/{package_rel}"
     if not (repo / ".git").exists():
         return SkuCollectResult(machine, rel, note=(
             f"{repo.name} 还不是 git 克隆：按上机清单把这条 judged 库 clone 到 {repo}；"
             "这本的 SKU 判断集这次没收。"))
     channel = GitChannel(repo)
     try:
-        channel.pull()
+        if pull:
+            channel.pull()
     except ChannelError as exc:
         return SkuCollectResult(machine, rel, unreachable=True,
                                 failure=f"拉不到 {repo.name}，这本这次没收：{exc}")
-    published = channel.read_path(SKU_PACKAGE_REL)
+    published = channel.read_path(package_rel)
     if published is None:
         return SkuCollectResult(machine, rel, note=(
-            f"{repo.name} 还没发布过 SKU 判断集（HEAD 里没有 {SKU_PACKAGE_REL}）："
+            f"{repo.name} 还没发布过 SKU 判断集（HEAD 里没有 {package_rel}）："
             "那台机器发布之后重跑即可收到。"))
 
     try:
@@ -535,6 +587,8 @@ def _collect_one(conn: sqlite3.Connection, repo: pathlib.Path, *,
                     f"{SKU_FORMAT_VERSION}）：明确拒绝，这本一行都没导入——请先升级本机程序。"))
             digest = package_digest(package)
             sliced = _read_package_rows(package)
+        if cache_only and any(sliced[name][1] for name in LEDGER_TABLES):
+            raise ValueError("双层缓存包不得包含人工决定")
         decisions = _incoming_decisions(sliced)          # 形状不对的包：算这本读不出来
     except (sqlite3.Error, OSError, KeyError, ValueError, TypeError) as exc:
         return SkuCollectResult(machine, rel, failure=(
@@ -556,8 +610,8 @@ def _collect_one(conn: sqlite3.Connection, repo: pathlib.Path, *,
     # 所以后一步失败时重跑等价于首次（与商品集同规）。
     try:
         from bestseller_monitor.analysis_store import DraftStore
-        merge = DraftStore(store, machine_id).merge_incoming_sku(
-            decisions, source=machine, seen_at=imported_at)
+        merge = (None if cache_only else DraftStore(store, machine_id).merge_incoming_sku(
+            decisions, source=machine, seen_at=imported_at))
     except sqlite3.Error as exc:
         return SkuCollectResult(machine, rel, digest=digest, failure=(
             f"SKU 人工决定没能并进本机账本（{store}）：{exc}\n"
@@ -573,7 +627,7 @@ def _collect_one(conn: sqlite3.Connection, repo: pathlib.Path, *,
                     f"INSERT OR IGNORE INTO {table.name} ({', '.join(names)}) "
                     f"VALUES ({', '.join('?' * len(names))})", rows_)
                 added[table.name] = cursor.rowcount
-            added.update(merge.adopted)
+            added.update(merge.adopted if merge else {name: 0 for name in LEDGER_TABLES})
             conn.execute(
                 f"INSERT INTO {IMPORT_LEDGER_TABLE}(digest, source_machine, package_rel, imported_at, "
                 "rows_total, rows_added, rows_detail) VALUES (?,?,?,?,?,?,?)",
@@ -585,4 +639,4 @@ def _collect_one(conn: sqlite3.Connection, repo: pathlib.Path, *,
         return SkuCollectResult(machine, rel, digest=digest, failure=(
             f"整包没有导入（已全部回滚）：{exc}"))
     return SkuCollectResult(machine, rel, digest=digest, rows=rows, added=added,
-                            conflicts=merge.conflicts, imported_at=imported_at)
+                            conflicts=merge.conflicts if merge else (), imported_at=imported_at)

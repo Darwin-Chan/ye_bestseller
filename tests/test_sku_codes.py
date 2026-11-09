@@ -35,11 +35,11 @@ class MerchantCodeTests(unittest.TestCase):
         with patch("bestseller_monitor.matching.urlopen", side_effect=AssertionError("模型不得调用")) as calls:
             snapshot = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(0, calls.call_count)
-        self.assertEqual(1, len(snapshot["groups"]))
-        self.assertFalse(snapshot["groups"][0]["confirmed"])
-        self.assertEqual(20, snapshot["groups"][0]["sales"])
+        self.assertEqual(2, len(snapshot["groups"]))
+        self.assertTrue(all(not group["confirmed"] for group in snapshot["groups"]))
+        self.assertEqual(20, sum(group["sales"] for group in snapshot["groups"]))
         self.assertEqual(["AB-1", "AB-1"], [m["merchant_code"] for m in snapshot["members"]])
-        self.assertEqual("同码归组", snapshot["groups"][0]["grouping_basis"])
+        self.assertTrue(all("缺" in m["matching_note"] for m in snapshot["members"]))
 
     def test_same_code_with_real_pictures_and_configured_model_never_calls_transport(self):
         from helpers import product_picture
@@ -49,13 +49,14 @@ class MerchantCodeTests(unittest.TestCase):
         with patch("bestseller_monitor.matching.urlopen", side_effect=AssertionError("模型不得调用")) as calls:
             snapshot = self.service.start("2026-09-07", "2026-09-14")
         self.assertTrue(all(m["image_data"] for m in snapshot["members"]))
-        self.assertEqual(0, calls.call_count)
-        self.assertEqual(1, len(snapshot["groups"]))
+        self.assertEqual(1, calls.call_count)
+        self.assertEqual(2, len(snapshot["groups"]))
 
     def test_human_split_survives_reanalysis_and_new_member_keeps_candidates(self):
         left = self.seed("红 #A#")
         right = self.seed("蓝 #A#", shop="B01")
         snapshot = self.service.start("2026-09-07", "2026-09-14")
+        snapshot = self.service.edit_group(snapshot["id"], "move", self.group_for(snapshot, right)["id"], right, self.group_for(snapshot, left)["id"])
         snapshot = self.service.edit_group(snapshot["id"], "remove", self.group_for(snapshot, right)["id"], right)
         ids = {self.group_for(snapshot, left)["id"], self.group_for(snapshot, right)["id"]}
         self.service.save_draft(snapshot["id"])
@@ -64,21 +65,20 @@ class MerchantCodeTests(unittest.TestCase):
         self.assertEqual(3, len(result["groups"]))
         self.assertEqual(ids, {self.group_for(result, left)["id"], self.group_for(result, right)["id"]})
         evidence = next(m for m in result["members"] if m["shop_key"] == "C01")
-        self.assertEqual(ids, set(evidence["candidate_groups"]))
-        self.assertIn("多个候选", evidence["matching_note"])
-        self.assertEqual("暂时独立（待候选比较）", evidence["grouping_basis"])
-        self.assertEqual("暂时独立（待候选比较）", self.group_for(result, new)["grouping_basis"])
+        self.assertEqual([], evidence["candidate_groups"])
+        self.assertIn("缺少图片证据", evidence["matching_note"])
         self.assertEqual(1, self.group_for(result, new)["sku_count"])
         self.service.save_draft(result["id"])
         from bestseller_monitor.analysis import AnalysisService
         restart = AnalysisService(self.service.config, running=lambda: False)
         restored = restart.get(result["id"])
-        self.assertEqual(ids, set(next(m for m in restored["members"] if m["shop_key"] == "C01")["candidate_groups"]))
+        self.assertEqual([], next(m for m in restored["members"] if m["shop_key"] == "C01")["candidate_groups"])
 
     def test_confirmed_code_change_keeps_membership_and_requires_reconfirmation(self):
         left = self.seed("红 #A#")
         right = self.seed("蓝 #A#", shop="B01")
         snapshot = self.service.start("2026-09-07", "2026-09-14")
+        snapshot = self.service.edit_group(snapshot["id"], "move", self.group_for(snapshot, right)["id"], right, self.group_for(snapshot, left)["id"])
         group_id = self.group_for(snapshot, left)["id"]
         self.service.confirm_groups(snapshot["id"], [group_id])
         self.service.save_draft(snapshot["id"])
@@ -104,14 +104,16 @@ class MerchantCodeTests(unittest.TestCase):
         self.service.save_draft(snapshot["id"])
         newcomer = self.seed("新 #A#", shop="B01")
         result = self.service.start("2026-09-07", "2026-09-14")
+        self.assertNotEqual(group_id, self.group_for(result, newcomer)["id"])
+        self.assertTrue(self.group_for(result, left)["confirmed"])
+        result = self.service.edit_group(result["id"], "move", self.group_for(result, newcomer)["id"], newcomer, group_id)
         group = self.group_for(result, newcomer)
         self.assertEqual(group_id, group["id"])
         self.assertFalse(group["confirmed"])
-        self.assertEqual([newcomer], group["added_members"])
-        self.assertEqual("同码归组", next(m for m in result["members"] if m["shop_key"] == "B01")["grouping_basis"])
+        self.assertTrue(group["manual_membership"])
         self.service.save_draft(result["id"])
         again = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual([newcomer], self.group_for(again, newcomer)["added_members"])
+        self.assertEqual(group_id, self.group_for(again, newcomer)["id"])
         accepted = self.service.confirm_groups(again["id"], [group_id])
         self.assertFalse(self.group_for(accepted, newcomer)["added_members"])
 
@@ -131,7 +133,7 @@ class MerchantCodeTests(unittest.TestCase):
                 if ambiguous:
                     self.assertEqual(["A", "B"], member["merchant_codes"])
                     self.assertIn("编码有歧义", member["matching_note"])
-        self.assertEqual(7, len(result["groups"]))
+        self.assertEqual(9, len(result["groups"]))
 
     def test_single_sku_code_source_is_not_empty_model_input(self):
         cases = [("s", "真实 #RAW#", "商品 #TITLE#", "RAW", "raw_sku_name"),
@@ -157,7 +159,7 @@ class MerchantCodeTests(unittest.TestCase):
         b = self.seed("蓝 #B#", shop="B01", image=image)
         with patch("bestseller_monitor.matching.urlopen", side_effect=AssertionError("不调用模型")) as calls:
             first = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual(0, calls.call_count)
+        self.assertEqual(1, calls.call_count)
         self.assertEqual(2, len(first["groups"]))
         first = self.service.edit_group(first["id"], "move", self.group_for(first, b)["id"], b, self.group_for(first, a)["id"])
         gid = self.group_for(first, a)["id"]
@@ -166,21 +168,22 @@ class MerchantCodeTests(unittest.TestCase):
         a2 = self.seed("另A #A#", shop="C01")
         b2 = self.seed("另B #B#", shop="D01")
         result = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual(1, len(result["groups"]))
-        self.assertEqual(gid, self.group_for(result, a2)["id"])
-        self.assertEqual(gid, self.group_for(result, b2)["id"])
-        self.assertFalse(self.group_for(result, a)["confirmed"])
+        self.assertEqual(3, len(result["groups"]))
+        self.assertEqual(gid, self.group_for(result, b)["id"])
+        self.assertNotEqual(gid, self.group_for(result, a2)["id"])
+        self.assertNotEqual(gid, self.group_for(result, b2)["id"])
+        self.assertTrue(self.group_for(result, a)["confirmed"])
         # Split off another A anchor; the mixed group must not merge it through B.
-        result = self.service.edit_group(result["id"], "remove", gid, a2)
+        result = self.service.edit_skus(result["id"], "split", [a2])
         separate = self.group_for(result, a2)["id"]
         self.service.save_draft(result["id"])
         a3 = self.seed("第三A #A#", shop="E01")
         b3 = self.seed("第三B #B#", shop="F01")
         next_result = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual(gid, self.group_for(next_result, b3)["id"])
+        self.assertNotEqual(gid, self.group_for(next_result, b3)["id"])
         self.assertEqual(separate, self.group_for(next_result, a2)["id"])
         self.assertEqual(1, self.group_for(next_result, a3)["sku_count"])
-        self.assertEqual(3, len(next_result["groups"]))
+        self.assertEqual(5, len(next_result["groups"]))
 
     def test_normalization_equivalence_keeps_confirmation_but_name_change_does_not(self):
         member = self.seed("红 # ab-1 #")
@@ -368,7 +371,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="添加至当前组", exact=True).click()
         for query in ["ab-1", target]:
             self.page.locator("#addQuery").fill(query)
-            expect(self.page.locator("#addResults .search-item")).to_have_count(1)
+            expect(self.page.locator("#addResults .sku-evidence-card")).to_have_count(1)
             expect(self.page.locator("#addResults")).to_contain_text("商家编码：AB-1")
 
     def test_browser_automatic_addition_then_confirmed_code_conflict(self):
@@ -379,9 +382,12 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         self.observe("2026-09-07", [dict(sku_id="new", sku_name="新 #A#", sku_stock=100)], shop="B01")
         self.observe("2026-09-14", [dict(sku_id="new", sku_name="新 #A#", sku_stock=80)], shop="B01")
         added = self.service.start("2026-09-07", "2026-09-14")
+        newcomer = dict(shop_key="B01", offer_id="11", sku_id="new")
+        new_group = next(g for g in added["groups"] if any(m["sku_id"] == "new" for m in g["members"]))
+        added = self.service.edit_group(added["id"], "move", new_group["id"], newcomer, gid)
         self.open_snapshot(added)
         expect(self.page.locator(".group-status")).to_have_text("待确认")
-        expect(self.page.locator('[data-sku="new"]')).to_contain_text("新增 SKU")
+        expect(self.page.locator('[data-sku="new"]')).to_contain_text("缺少图片证据")
         expect(self.page.locator('[data-sku="new"]')).to_contain_text("商家编码：A")
         self.retain("automatic-addition")
         self.page.get_by_role("button", name="确认本组", exact=True).click()
@@ -407,6 +413,11 @@ class MerchantCodeBrowserTests(unittest.TestCase):
             self.observe(day, [dict(sku_id="same", sku_name="蓝 #a#", sku_stock=stock),
                                dict(sku_id="outside", sku_name="组外 #B#", sku_stock=stock)], shop="B01", offer="22")
         result = self.service.start("2026-09-07", "2026-09-14")
+        original = dict(shop_key="A01", offer_id="11", sku_id="s")
+        same = dict(shop_key="B01", offer_id="22", sku_id="same")
+        original_group = next(g for g in result["groups"] if any(m["shop_key"] == "A01" for m in g["members"]))
+        same_group = next(g for g in result["groups"] if any(m["sku_id"] == "same" for m in g["members"]))
+        result = self.service.edit_group(result["id"], "move", same_group["id"], same, original_group["id"])
         group = next(g for g in result["groups"] if g["merchant_codes"] == ["A"])
         self.open_snapshot(result)
         # Explicit confirmation makes result/report access legal, but never adds
@@ -449,7 +460,11 @@ class MerchantCodeBrowserTests(unittest.TestCase):
             self.observe(day, [dict(sku_id="other", sku_name="蓝 #A#", sku_stock=stock)], shop="B01")
         first = self.service.start("2026-09-07", "2026-09-14")
         member = dict(shop_key="B01", offer_id="11", sku_id="other")
-        self.service.edit_group(first["id"], "remove", first["groups"][0]["id"], member)
+        original = dict(shop_key="A01", offer_id="11", sku_id="s")
+        own = next(g for g in first["groups"] if any(m["shop_key"] == "B01" for m in g["members"]))
+        target = next(g for g in first["groups"] if any(m["shop_key"] == "A01" for m in g["members"]))
+        first = self.service.edit_group(first["id"], "move", own["id"], member, target["id"])
+        self.service.edit_group(first["id"], "remove", target["id"], member)
         self.service.save_draft(first["id"])
         for day, stock in [("2026-09-07", 100), ("2026-09-14", 80)]:
             self.observe(day, [dict(sku_id="candidate", sku_name="新 #A#", sku_stock=stock)], shop="C01")
@@ -458,7 +473,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         self.page.locator("#skuQuery").fill("candidate")
         expect(self.page.locator("#products [data-sku-group]")).to_have_count(1)
         expect(self.page.locator(".sku-evidence-card")).not_to_contain_text("归组依据")
-        expect(self.page.locator(".sku-evidence-card")).to_contain_text("其他疑似归组")
+        expect(self.page.locator(".sku-evidence-card")).to_contain_text("缺少图片证据")
         expect(self.page.locator(".sku-evidence-card")).not_to_contain_text("同码归组")
         expect(self.page.locator("#groupDetail")).not_to_contain_text("归组依据")
         self.retain("pending-candidates")

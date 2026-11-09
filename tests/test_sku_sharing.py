@@ -372,6 +372,46 @@ class CollectTests(SkuSharingCase):
         with closing(sqlite3.connect(self.machine_cache(machine))) as conn:
             return conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
 
+    def test_old_publisher_cannot_erase_dual_cache_or_manual_channel(self):
+        import sys
+        import types
+        old = types.ModuleType("bestseller_monitor._old_sku_sharing_test")
+        old.__package__ = "bestseller_monitor"
+        sys.modules[old.__name__] = old
+        self.addCleanup(sys.modules.pop, old.__name__, None)
+        source = git_bytes(["show", "3525eec:bestseller_monitor/sku_sharing.py"],
+                           cwd=Path(__file__).resolve().parents[1])
+        exec(compile(source, "old_sku_sharing.py", "exec"), old.__dict__)
+        dual = {"child": {"relation": "same", "confidence": .9, "reason": "same"},
+                "parent": {"relation": "same", "confidence": .9, "reason": "same"}}
+        group = self.group_row(["s1", "s2"], confirmed=True)
+        self.assertTrue(self.publish_from(judgments=[("dual-pair", "dual-signature", dual)],
+                                          groups=[group]).published)
+        old_received_cache = self.root / "old-received-cache.sqlite"
+        old_received_store = self.root / "old-received-drafts.sqlite"
+        old_received = old.collect(self.exchange(), "m2", cache=old_received_cache,
+                                   store=old_received_store, now=STAMP)
+        self.assertFalse(old_received.failed)
+        with closing(sqlite3.connect(old_received_cache)) as conn:
+            self.assertEqual([], conn.execute("SELECT pair FROM sku_judgments").fetchall())
+        self.assertEqual(1, len(self.ledger(store=old_received_store)["groups"]))
+        sidecar = git_bytes(["show", f"HEAD:{sku_sharing.SKU_DUAL_CACHE_REL}"],
+                            cwd=self.world_for("m1")["exchange"])
+        legacy_cache = self.root / "old-cache.sqlite"
+        self.seed_judgment("old-pair", "old-signature", {"same": False, "confidence": .9},
+                           cache=legacy_cache)
+        legacy_store = self.root / "old-drafts.sqlite"
+        self.seed_decisions(groups=[group], machine="m1", store=legacy_store)
+        result = old.publish(self.exchange(), "m1", cache=legacy_cache, store=legacy_store, now=STAMP)
+        self.assertTrue(result.published, result.failure)
+        self.assertEqual(sidecar, git_bytes(["show", f"HEAD:{sku_sharing.SKU_DUAL_CACHE_REL}"],
+                                            cwd=self.world_for("m1")["exchange"]))
+        received = self.collect()
+        self.assertFalse(received.failed)
+        self.assertEqual({"dual-pair", "old-pair"}, {row[0] for row in self.cache_rows("sku_judgments")})
+        self.assertEqual(1, len(self.ledger(store=self.root / "m4-drafts.sqlite")["groups"]))
+        self.assertTrue(self.collect().results[0].skipped)
+
     def test_collect_imports_rows_and_decisions_and_records_the_ledger(self):
         self.publish_from(judgments=[("pair-1", "sig-1", {"same": True, "confidence": .95})],
                           recommendations=[("ctx-1", "sig-2", {"group_id": "sku-auto-a", "reason": "同款"})],
@@ -780,7 +820,7 @@ class CrossMachineTests(CrossMachineCase):
         b = self.seed("无码", shop="B01", image=product_picture("green"))
         self.recommend_result = dict(group_id=None, reason="两组图文证据均不足以唯一归属")
         first = self.analyze()
-        self.assertEqual(2, len(self.calls))
+        self.assertEqual(3, len(self.calls))
         self.assertEqual(1, len(self.recommend_calls))
         first_group = self.group_for(first, b)["id"]
         self.service.save_draft(first["id"])
@@ -1007,7 +1047,7 @@ class CrossMachineTests(CrossMachineCase):
         empty = self.publish("m1")
         self.assertFalse(empty.published, "失败的调用不进包")
         self.assertIn("空", empty.note)
-        self.result = dict(same=True, confidence=.95, reason="主体一致")
+        self.result = sku_fixtures.fixtures.dual(True, .95, "主体一致")
         retried = self.service.retry_matching(failed["id"])
         self.service.save_draft(failed["id"])
         published = self.publish("m1")

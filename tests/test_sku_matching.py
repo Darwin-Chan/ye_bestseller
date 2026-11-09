@@ -5,6 +5,12 @@ import test_sku_codes as code_fixtures
 from helpers import product_picture
 
 
+def dual(same, confidence, reason):
+    relation = 'same' if same else 'different'
+    return {'child': {'relation': relation, 'confidence': confidence, 'reason': reason},
+            'parent': {'relation': relation, 'confidence': confidence, 'reason': reason}}
+
+
 class SkuMatchingTests(unittest.TestCase):
     observe = code_fixtures.MerchantCodeTests.observe
     member = staticmethod(code_fixtures.MerchantCodeTests.member)
@@ -16,7 +22,10 @@ class SkuMatchingTests(unittest.TestCase):
         code_fixtures.MerchantCodeTests.setUp(self)
         self.enable_model()
         self.calls = []
-        self.result = {"same": True, "confidence": .95, "reason": "主体形状与构造一致，仅颜色和包装不同"}
+        self.result = {
+            "child": {"relation": "same", "confidence": .95, "reason": "具体规格一致"},
+            "parent": {"relation": "same", "confidence": .95, "reason": "主体形状与构造一致"},
+        }
         def respond(config, content, instruction, **kwargs):
             if kwargs.get("kind") == "verify":
                 import base64, io
@@ -31,8 +40,101 @@ class SkuMatchingTests(unittest.TestCase):
         boundary = patch("bestseller_monitor.matching.request_json", side_effect=respond)
         boundary.start(); self.addCleanup(boundary.stop)
 
+    def test_dual_layer_distinct_children_same_parent_at_threshold(self):
+        self.result = {
+            'child': {'relation': 'different', 'confidence': .9, 'reason': 'different color'},
+            'parent': {'relation': 'same', 'confidence': .5, 'reason': 'same structure'},
+        }
+        self.seed('red item', image=product_picture('red'))
+        self.seed('blue item', shop='B01', image=product_picture('blue'))
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(2, len(result['groups']))
+        self.assertEqual(1, len(result['parent_groups']))
+        self.assertEqual(2, len(result['parent_groups'][0]['children']))
+
+    def test_legacy_single_layer_response_is_not_used(self):
+        self.result = {"same": True, "confidence": .99, "reason": "旧单层响应"}
+        self.seed('red item', image=product_picture('red'))
+        self.seed('red item', shop='B01', image=product_picture('red'))
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(2, len(result['groups']))
+        self.assertEqual(2, len(result['parent_groups']))
+        self.assertTrue(any(t['state'] == 'failed' for t in result['model_tasks'].values()))
+
+    def test_real_old_version_signatures_do_not_match_dual_judgments_or_recommendations(self):
+        import subprocess
+        import sys
+        import types
+        from pathlib import Path
+        from bestseller_monitor import sku_lifecycle, sku_matching, sku_recommendations
+        root = Path(__file__).resolve().parents[1]
+        old = types.ModuleType('bestseller_monitor._old_lifecycle_test')
+        old.__package__ = 'bestseller_monitor'
+        sys.modules[old.__name__] = old
+        self.addCleanup(sys.modules.pop, old.__name__, None)
+        source = subprocess.check_output(['git', 'show', '3525eec:bestseller_monitor/sku_lifecycle.py'], cwd=root)
+        exec(compile(source, 'old_sku_lifecycle.py', 'exec'), old.__dict__)
+        for old_rule, new_rule in [('sku-physical-object-v1', sku_matching.RULE_VERSION),
+                                   ('sku-candidate-recommendation-v1', sku_recommendations.RULE_VERSION)]:
+            self.assertNotEqual(old.cache_signature(self.service.config.matching, old_rule),
+                                sku_lifecycle.cache_signature(self.service.config.matching, new_rule))
+
+    def test_dual_same_code_without_images_remains_separate(self):
+        self.seed('red #A#')
+        self.seed('blue #A#', shop='B01')
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(2, len(result['groups']))
+        self.assertFalse(self.calls)
+        self.assertTrue(all(m['matching_state'] == 'missing_image' for m in result['members']))
+
+    def test_dual_same_code_same_spec_can_merge(self):
+        self.result = {
+            'child': {'relation': 'same', 'confidence': .8, 'reason': 'same specifications'},
+            'parent': {'relation': 'uncertain', 'confidence': .2, 'reason': 'uncertain'},
+        }
+        self.seed('red #A#', image=product_picture('red'))
+        self.seed('red #A#', shop='B01', image=product_picture('red'))
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(1, len(result['groups']))
+
+    def test_dual_same_code_different_spec_shows_other_sku(self):
+        self.result = {
+            'child': {'relation': 'different', 'confidence': .9, 'reason': 'different color'},
+            'parent': {'relation': 'same', 'confidence': .9, 'reason': 'same structure'},
+        }
+        self.seed('red #A#', image=product_picture('red'))
+        self.seed('blue #A#', shop='B01', image=product_picture('blue'))
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(2, len(result['groups']))
+        self.assertTrue(all(len(m['same_code_differences']) == 1 for m in result['members']))
+
+    def test_dual_different_codes_can_share_parent_but_not_child(self):
+        self.result = {
+            'child': {'relation': 'same', 'confidence': .9, 'reason': 'same specification'},
+            'parent': {'relation': 'same', 'confidence': .9, 'reason': 'same structure'},
+        }
+        self.seed('red #A#', image=product_picture('red'))
+        self.seed('red #B#', shop='B01', image=product_picture('red'))
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(2, len(result['groups']))
+        self.assertEqual(1, len(result['parent_groups']))
+
+    def test_dual_conflict_is_not_applied(self):
+        self.result = {
+            'child': {'relation': 'same', 'confidence': .99, 'reason': 'same specification'},
+            'parent': {'relation': 'different', 'confidence': .1, 'reason': 'different structure'},
+        }
+        self.seed('red item', image=product_picture('red'))
+        self.seed('red item', shop='B01', image=product_picture('red'))
+        result = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(2, len(result['groups']))
+        self.assertEqual(2, len(result['parent_groups']))
+        self.assertTrue(all(m['dual_judgments'][0]['conflict'] for m in result['members']))
+        self.assertTrue(all(task['state'] == 'inconclusive'
+                            for task in result['model_tasks'].values() if task['branch'] == 'judgment'))
+
     def test_medium_confidence_builds_pending_parent_without_merging_children(self):
-        self.result = dict(same=True, confidence=.6, reason="same")
+        self.result = dual(True, .6, 'same')
         self.seed("red item", image=product_picture("red"))
         self.seed("blue item", shop="B01", image=product_picture("blue"))
 
@@ -44,8 +146,23 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertCountEqual([g["id"] for g in result["groups"]], result["parent_groups"][0]["children"])
         self.assertFalse(result["parent_groups"][0]["confirmed"])
 
+    def test_low_child_confidence_is_retryable_without_losing_parent_evidence(self):
+        self.result = dual(True, .6, 'same')
+        self.seed('red item', image=product_picture('red'))
+        self.seed('blue item', shop='B01', image=product_picture('blue'))
+        first = self.service.start('2026-09-07', '2026-09-14')
+        self.assertEqual(1, first['matching']['retryable'])
+        self.assertEqual(2, len(first['groups']))
+        self.assertEqual(1, len(first['parent_groups']))
+        self.result = dual(True, .95, 'sufficient evidence')
+        retried = self.service.retry_matching(first['id'])
+        self.assertEqual(2, len(self.calls))
+        self.assertEqual(0, retried['matching']['retryable'])
+        self.assertEqual(1, len(retried['groups']))
+
     def test_half_confidence_does_not_merge_default_parents(self):
-        self.result = dict(same=True, confidence=.5, reason="uncertain")
+        self.result = {'child': {'relation': 'uncertain', 'confidence': .5, 'reason': 'uncertain'},
+                       'parent': {'relation': 'uncertain', 'confidence': .5, 'reason': 'uncertain'}}
         self.seed("red item", image=product_picture("red"))
         self.seed("blue item", shop="B01", image=product_picture("blue"))
 
@@ -56,7 +173,7 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertEqual(2, len(result["parent_groups"]))
 
     def test_medium_confidence_negative_keeps_parents_separate(self):
-        self.result = dict(same=False, confidence=.6, reason="different")
+        self.result = dual(False, .6, 'different')
         self.seed("red item", image=product_picture("red"))
         self.seed("blue item", shop="B01", image=product_picture("blue"))
 
@@ -66,7 +183,7 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertEqual(2, len(result["groups"]))
         self.assertEqual(2, len(result["parent_groups"]))
 
-    def test_multi_sku_product_main_image_fallback_uses_one_representative_and_merges_siblings(self):
+    def test_multi_sku_product_main_image_fallback_compares_every_sku(self):
         import json
         self.observe("2026-09-07", [
             dict(sku_id="z", sku_name="规格Z", sku_stock=100),
@@ -77,25 +194,20 @@ class SkuMatchingTests(unittest.TestCase):
             dict(sku_id="a", sku_name="规格A", sku_stock=90),
         ], title="红色多规格", image=product_picture("red"))
         self.seed("外部红色商品", shop="B01", image=product_picture("red"))
+        self.result = {'child': {'relation': 'uncertain', 'confidence': .2, 'reason': '规格未知'},
+                       'parent': {'relation': 'uncertain', 'confidence': .2, 'reason': '主体未知'}}
 
         result = self.service.start("2026-09-07", "2026-09-14")
 
-        self.assertEqual(1, len(self.calls))
+        self.assertEqual(3, len(self.calls))
         compared_names = [
             json.loads(part["text"])["sku_name"]
-            for part in self.calls[0][0]
+            for content, _ in self.calls for part in content
             if part["type"] == "text" and "sku_name" in json.loads(part["text"])
         ]
-        self.assertEqual(["规格A", ""], compared_names)
-        self.assertNotIn("规格Z", compared_names)
-        group = self.group_for(result, self.member("A01", "11", "a"))
-        self.assertEqual(3, group["sku_count"])
-        self.assertEqual(group["id"], self.group_for(result, self.member("A01", "11", "z"))["id"])
-        self.assertEqual(group["id"], self.group_for(result, self.member("B01", "11", "s"))["id"])
-        self.assertEqual("商品内默认同款", group["grouping_basis"])
-        sibling = next(m for m in result["members"] if m["sku_id"] == "z")
-        self.assertEqual("image_rule", sibling["matching_state"])
-        self.assertIn("仅使用第一个 SKU", sibling["matching_note"])
+        self.assertIn("规格A", compared_names)
+        self.assertIn("规格Z", compared_names)
+        self.assertEqual(3, len(result["groups"]))
 
     def test_single_sku_product_main_image_is_not_default_same_product_grouping(self):
         self.seed("单规格红色", image=product_picture("red"))
@@ -109,7 +221,7 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertFalse(group.get("same_product_grouping", False))
 
     def test_same_sku_name_is_only_a_candidate_and_still_calls_llm(self):
-        self.result = dict(same=False, confidence=.95, reason="仅名称相似，主体不同")
+        self.result = dual(False, .95, '仅名称相似，主体不同')
         self.seed("红色大号", title="完全不同商品甲", image=product_picture("red"))
         self.seed("蓝色大号", shop="B01", title="完全不同商品乙", image=product_picture("blue"))
 
@@ -160,7 +272,7 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertEqual(20, group["sales"])
         self.assertEqual(1, len(self.calls))
         self.assertIn("图文", group["grouping_basis"])
-        self.assertIn("主体", result["members"][1]["matching_note"])
+        self.assertIn("具体规格一致", result["members"][1]["matching_note"])
         again = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(1, len(self.calls))
         self.assertEqual(gid, self.group_for(again, b)["id"])
@@ -187,14 +299,14 @@ class SkuMatchingTests(unittest.TestCase):
             same = ("杯子" in texts[0]["product_name"] and "杯子" in texts[1]["product_name"] and
                     all("盘子蓝" != t["sku_name"] for t in texts)) or ("盘子" in texts[0]["product_name"] and "盘子" in texts[1]["product_name"] and
                     all("杯子红" != t["sku_name"] for t in texts))
-            return dict(same=same, confidence=.95, reason="图文主体核对")
+            return dual(same, .95, '图文主体核对')
         self.result = verdict
         result = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(2, len(result["groups"]))
         self.assertEqual(self.group_for(result, self.member("A01", "11", "cup"))["id"], self.group_for(result, self.member("B01", "11", "s"))["id"])
         self.assertEqual(self.group_for(result, self.member("A01", "11", "plate"))["id"], self.group_for(result, self.member("C01", "11", "s"))["id"])
         for content, instruction in self.calls:
-            self.assertIn("sales piece count", instruction)
+            self.assertIn("sales quantity", instruction)
             self.assertNotIn("未来", str(content))
             texts = [json.loads(c["text"]) for c in content if c["type"] == "text"]
             self.assertTrue(all(t["product_name"] for t in texts))
@@ -209,7 +321,7 @@ class SkuMatchingTests(unittest.TestCase):
     def test_manual_split_saved_while_model_is_in_flight_wins_at_application(self):
         a = self.seed("#A#", image=product_picture("red"))
         b = self.seed("无码", shop="B01", image=product_picture("blue"))
-        self.result = dict(same=True, confidence=.95, reason="主体一致")
+        self.result = dual(True, .95, '主体一致')
         first = self.service.start("2026-09-07", "2026-09-14")
         self.service.save_draft(first["id"])
         # Changed evidence forces a new judgment while a human splits the existing pair.
@@ -217,7 +329,7 @@ class SkuMatchingTests(unittest.TestCase):
         def response(content):
             split = self.service.edit_skus(first["id"], "split", [b])
             self.service.save_draft(split["id"])
-            return dict(same=True, confidence=.95, reason="主体一致")
+            return dual(True, .95, '主体一致')
         self.result = response
         result = self.service.start("2026-09-07", "2026-09-14")
         self.assertNotEqual(self.group_for(result, a)["id"], self.group_for(result, b)["id"])
@@ -257,18 +369,20 @@ class SkuMatchingTests(unittest.TestCase):
                                            ("C01", "商品丙", "green"), ("D01", "商品丁", "red")]]
         for failure in (False, True):
             with self.subTest(failure=failure):
+                self.service.config.matching.cache.unlink(missing_ok=True)
                 def verdict(content):
                     names = {json.loads(item["text"])["product_name"] for item in content if item["type"] == "text"}
                     if "商品丁" in names:
                         if failure:
                             raise ModelFailure("候选判断失败")
-                        return dict(same=True, confidence=.2, reason="不确定")
-                    return dict(same=True, confidence=.95, reason="主体一致")
+                        return dual(True, .2, '不确定')
+                    return dual(True, .95, '主体一致')
                 self.result = verdict
                 result = self.service.start("2026-09-07", "2026-09-14")
                 self.assertFalse(all(self.group_for(result, ref)["id"] == self.group_for(result, refs[0])["id"]
                                      for ref in refs[:3]))
-                self.assertGreater(result["matching"]["unfinished"], 0)
+                states = {task['state'] for task in result['model_tasks'].values()}
+                self.assertIn('failed' if failure else 'inconclusive', states)
 
     def test_four_unencoded_skus_with_complete_positive_evidence_form_one_group(self):
         refs = [self.seed("无码", shop=shop, title="相同商品", image=product_picture(color))
@@ -285,7 +399,7 @@ class SkuMatchingTests(unittest.TestCase):
                                            ("C01", "商品丙", "green")]]
         def verdict(content):
             names = {json.loads(item["text"])["product_name"] for item in content if item["type"] == "text"}
-            return dict(same=names != {"商品甲", "商品丙"}, confidence=.95, reason="图文判断")
+            return dual(names != {"商品甲", "商品丙"}, .95, '图文判断')
         self.result = verdict
         result = self.service.start("2026-09-07", "2026-09-14")
         self.assertNotEqual(self.group_for(result, refs[0])["id"], self.group_for(result, refs[2])["id"])
@@ -307,7 +421,7 @@ class SkuMatchingTests(unittest.TestCase):
                                            ("C01", "商品丙", "green"), ("D01", "商品丁", "red")]]
         def verdict(content):
             names = {json.loads(item["text"])["product_name"] for item in content if item["type"] == "text"}
-            return dict(same=names != {"商品丙", "商品丁"}, confidence=.95, reason="图文判断")
+            return dual(names != {"商品丙", "商品丁"}, .95, '图文判断')
         self.result = verdict
         result = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(6, len(self.calls))
@@ -326,18 +440,18 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertTrue(all(g["confirmed"] for g in again["groups"]))
         self.assertEqual(3, len(self.calls))
 
-    def test_ambiguous_codes_use_images_but_different_valid_codes_never_call(self):
+    def test_ambiguous_and_different_codes_are_compared_for_parent(self):
         self.seed("#A#", image=product_picture("red"))
         self.seed("#B#", shop="B01", image=product_picture("blue"))
         separated = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual(0, len(self.calls))
+        self.assertEqual(1, len(self.calls))
         self.assertEqual(2, len(separated["groups"]))
         self.seed("#A# #B#", shop="C01", image=product_picture("green"))
         result = self.service.start("2026-09-07", "2026-09-14")
         ambiguous = next(m for m in result["members"] if m["shop_key"] == "C01")
         self.assertIsNone(ambiguous["merchant_code"])
         self.assertTrue(ambiguous["code_ambiguous"])
-        self.assertEqual(2, len(self.calls))
+        self.assertEqual(3, len(self.calls))
         self.assertEqual("pending_candidates", ambiguous["matching_state"])
         self.assertEqual(2, len(ambiguous["candidate_groups"]))
         self.assertEqual(3, len(result["groups"]))
@@ -375,21 +489,21 @@ class SkuMatchingTests(unittest.TestCase):
         self.observe("2026-09-14", [dict(sku_id="s", sku_name="改名", sku_stock=90)], shop="B01", image=product_picture("green"))
         self.calls.clear()
         again = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual(0, len(self.calls))
+        self.assertEqual(1, len(self.calls), "人工子层拆分不妨碍独立母层比较")
         self.assertTrue(self.group_for(again, b)["manual_membership"])
         self.assertNotEqual(self.group_for(again, a)["id"], self.group_for(again, b)["id"])
 
     def test_definite_negative_reuses_but_changed_sku_evidence_does_not(self):
         self.seed("#A#", image=product_picture("red"))
         self.seed("无码", shop="B01", image=product_picture("blue"))
-        self.result = dict(same=False, confidence=.95, reason="主体构造不同")
+        self.result = dual(False, .95, '主体构造不同')
         first = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(2, len(first["groups"]))
         again = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(1, len(self.calls))
         self.assertEqual(2, len(again["groups"]))
         self.observe("2026-09-14", [dict(sku_id="s", sku_name="新规格", sku_stock=90)], shop="B01", image=product_picture("green"))
-        self.result = dict(same=True, confidence=.95, reason="主体一致")
+        self.result = dual(True, .95, '主体一致')
         changed = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(2, len(self.calls))
         self.assertEqual(1, len(changed["groups"]))
@@ -407,7 +521,7 @@ class SkuMatchingTests(unittest.TestCase):
             incomplete = self.service.start("2026-09-07", "2026-09-14")
             self.assertEqual(2, len(incomplete["groups"]))
             self.assertIn("pending", incomplete["members"][1]["matching_state"])
-        self.result = dict(same=True, confidence=.95, reason="重分析有有效证据")
+        self.result = dual(True, .95, '重分析有有效证据')
         result = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(4, len(self.calls))
         self.assertEqual(1, len(result["groups"]))
@@ -424,7 +538,7 @@ class SkuMatchingTests(unittest.TestCase):
                     names = [json.loads(c["text"])["product_name"] for c in content if c["type"] == "text"]
                     if ("锚点B" if same else "锚点A") in names:
                         raise ModelFailure("另一候选请求失败")
-                    return dict(same=same, confidence=.95, reason="已完成候选判断")
+                    return dual(same, .95, '已完成候选判断')
                 self.result = verdict
                 # A's valid result is reusable within this run, not between subcases.
                 self.service.config.matching.cache.unlink(missing_ok=True)
@@ -457,11 +571,12 @@ class SkuMatchingTests(unittest.TestCase):
             images = [c["image_url"]["url"] for c in content if c["type"] == "image_url"]
             import base64
             same = any(base64.b64decode(image.split(",", 1)[1]) == product_picture("red")["content"] for image in images)
-            return dict(same=same, confidence=.95 if same else .2, reason="与编码锚点主体相同")
+            return dual(same, .95 if same else .2, '与编码锚点主体相同')
         self.result = verdict
         result = self.service.start("2026-09-07", "2026-09-14")
-        self.assertEqual(1, len(result["groups"]))
-        self.assertEqual(30, result["groups"][0]["sales"])
+        self.assertNotEqual(self.group_for(result, self.member("B01", "11", "s"))["id"],
+                            self.group_for(result, self.member("C01", "11", "s"))["id"])
+        self.assertEqual(30, sum(g["sales"] for g in result["groups"]))
 
     def test_model_signature_rule_and_legacy_product_cache_are_isolated_from_sku(self):
         from dataclasses import replace
@@ -470,10 +585,13 @@ class SkuMatchingTests(unittest.TestCase):
         self.seed("#A#", image=product_picture("red"))
         self.seed("无编码", shop="B01", image=product_picture("blue"))
         first = self.service.start("2026-09-07", "2026-09-14")
-        products = [dict(m, image_hash=m["image_hash"], origin="history", information_complete=True) for m in first["members"]]
+        products = [dict({k: v for k, v in m.items() if k != 'matching_input'}, image_hash=m["image_hash"], origin="history", information_complete=True) for m in first["members"]]
         groups = [dict(id="p"+str(i), members=[dict(shop_key=m["shop_key"], offer_id=m["offer_id"])], confirmed=False) for i, m in enumerate(products)]
         # Populate the old product ledger through its public matching boundary.
+        old_result = self.result
+        self.result = dict(same=True, confidence=.95, reason="商品级判断")
         MatchingService(self.service.config.matching).suggest(products, groups)
+        self.result = old_result
         before = len(self.calls)
         changed = replace(self.service.config.matching, model=replace(self.service.config.matching.model, model="sku-another-model"))
         self.service = AnalysisService(replace(self.service.config, matching=changed), running=lambda: False)
@@ -551,7 +669,8 @@ class SkuMatchingBrowserTests(unittest.TestCase):
         expect(card).to_contain_text("主体形状与构造一致")
         expect(card).to_contain_text("同次商品主图代填，非 SKU 专图")
         expect(card).to_contain_text("新增 SKU")
-        expect(self.page.locator('[data-sku="coded"] .sku-anomalies')).to_have_count(0)
+        expect(self.page.locator('[data-sku="coded"] .sku-anomalies')).to_contain_text("子层")
+        expect(self.page.locator('[data-sku="coded"] .sku-anomalies')).to_contain_text("母层")
         expect(self.page.locator("#groupDetail")).to_contain_text("整个组需要重新确认")
         expect(card).not_to_contain_text("95%")
         self.retain("image-addition-pending")
@@ -575,8 +694,8 @@ class SkuMatchingBrowserTests(unittest.TestCase):
         self.begin()
         expect(self.page.locator("#products [data-sku-group]")).to_have_count(4)
         self.page.locator("#skuQuery").fill("C01")
-        expect(self.page.locator("#groupDetail")).to_contain_text("多个图文候选")
-        expect(self.page.locator("#groupDetail")).to_contain_text("未选择归属")
+        expect(self.page.locator("#groupDetail")).to_contain_text("候选缺少图片证据")
+        expect(self.page.locator("#groupDetail")).to_contain_text("暂时独立")
         self.retain("multiple-image-candidates")
         self.page.locator("#skuQuery").fill("D01")
         expect(self.page.locator("#groupDetail")).to_contain_text("缺少图片证据")

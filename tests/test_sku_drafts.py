@@ -69,8 +69,8 @@ class SkuDraftTests(unittest.TestCase):
         self.assertEqual([('A01','11','blue'), ('A01','11','red')],
                          [(m['shop_key'],m['offer_id'],m['sku_id']) for m in draft['members']])
         self.assertEqual([5,20], [m['sales'] for m in draft['members']])
-        self.assertEqual(1, len(draft['groups']))  # Ticket 04: same-code default, not human confirmation.
-        self.assertEqual(25, draft['groups'][0]['sales'])
+        self.assertEqual(2, len(draft['groups']))
+        self.assertEqual(25, sum(group['sales'] for group in draft['groups']))
         self.assertTrue(all(not g['confirmed'] for g in draft['groups']))
         self.service.save_draft(draft['id'])
         restarted = AnalysisService(self.service.config, running=lambda: False)
@@ -341,7 +341,7 @@ class SkuDraftBrowserTests(unittest.TestCase):
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('原始 SKU #A#')
         expect(self.page.locator('.sku-evidence-card')).not_to_contain_text('区间销量')
         expect(self.page.locator('.sku-evidence-card')).not_to_contain_text('匹配 SKU 名称')
-        expect(self.page.locator('#runMatching')).to_be_disabled()
+        expect(self.page.locator('#runMatching')).to_be_enabled()
         expect(self.page.locator('#saveAndView')).to_be_disabled()
         self.page.locator('#saveDraft').click()
         expect(self.page.locator('#saveStatus')).to_contain_text('已保存')
