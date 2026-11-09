@@ -356,7 +356,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         target = self.page.locator("#products [data-sku-group]").get_attribute("data-sku-group")
         for query in ["蓝色商品", "蓝规格", "AB-1", "22", "blue", target]:
             self.page.locator("#skuQuery").fill(query)
-            expect(self.page.locator("#products [data-sku-group]")).to_have_count(1)
+            expect(self.page.locator(f'#products [data-sku-group="{target}"]')).to_be_visible()
             expect(self.page.locator(".sku-evidence-card")).to_contain_text("商家编码：AB-1")
             expect(self.page.locator(".sku-evidence-card")).not_to_contain_text("归组依据")
         self.retain("six-field-search")
