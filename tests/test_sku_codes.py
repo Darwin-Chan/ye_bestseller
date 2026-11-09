@@ -368,7 +368,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="添加至当前组", exact=True).click()
         for query in ["ab-1", target]:
             self.page.locator("#addQuery").fill(query)
-            expect(self.page.locator("#addResults .search-item")).to_have_count(1)
+            expect(self.page.locator("#addResults .sku-evidence-card")).to_have_count(1)
             expect(self.page.locator("#addResults")).to_contain_text("商家编码：AB-1")
 
     def test_browser_automatic_addition_then_confirmed_code_conflict(self):

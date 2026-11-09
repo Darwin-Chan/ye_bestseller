@@ -551,7 +551,9 @@ class SkuMatchingBrowserTests(unittest.TestCase):
         expect(card).to_contain_text("主体形状与构造一致")
         expect(card).to_contain_text("同次商品主图代填，非 SKU 专图")
         expect(card).to_contain_text("新增 SKU")
-        expect(self.page.locator('[data-sku="coded"] .sku-anomalies')).to_have_count(0)
+        expect(self.page.locator('[data-sku="coded"] .sku-anomalies > p').first).to_have_text(
+            '匹配未完成：暂无可用的匹配结果或原因记录')
+        expect(self.page.locator('[data-sku="coded"] .sku-model-work')).to_contain_text('普通图文判断')
         expect(self.page.locator("#groupDetail")).to_contain_text("整个组需要重新确认")
         expect(card).not_to_contain_text("95%")
         self.retain("image-addition-pending")
