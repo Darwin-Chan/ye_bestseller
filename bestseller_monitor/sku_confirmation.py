@@ -7,6 +7,26 @@ from uuid import uuid4
 from .sku_grouping import identity, bind_manual_members, _new_group
 
 
+def assign_display_code(snapshot, group):
+    """Allocate once per draft; the ledger also retains deleted codes."""
+    if group.get("display_code"):
+        return
+    used = set(snapshot.setdefault("used_group_display_codes", []))
+    used.update(str(g.get("display_code") or g["id"]) for g in
+                snapshot.get("groups", []) + snapshot.get("parent_groups", []))
+    alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for number in range(1, 36 ** 4):
+        n, code = number, ""
+        while n:
+            n, digit = divmod(n, 36)
+            code = alphabet[digit] + code
+        if code not in used:
+            group["display_code"] = code
+            snapshot["used_group_display_codes"].append(code)
+            return
+    raise ValueError("分组展示编码已用尽")
+
+
 def ensure_parent_groups(snapshot, evidence=()):
     """Add only missing parents, using pairwise model evidence for new analyses."""
     groups = snapshot.get("groups", [])
@@ -31,7 +51,9 @@ def ensure_parent_groups(snapshot, evidence=()):
             cluster.append(gid)
     parents = snapshot.setdefault("parent_groups", [])
     for children in candidates:
-        parents.append(dict(id="parent-" + uuid4().hex[:12], children=children, confirmed=False))
+        parent = dict(id="parent-" + uuid4().hex[:12], children=children, confirmed=False)
+        assign_display_code(snapshot, parent)
+        parents.append(parent)
 
 
 def refresh(snapshot):
@@ -97,6 +119,7 @@ def edit_skus(snapshot, action, refs, target_id=None):
         raise ValueError("部分 SKU 已在目标子层或目标不存在；整批未执行")
     if action == "split":
         target = _new_group(refs[0], group_id="sku-manual-" + uuid4().hex[:12])
+        assign_display_code(snapshot, target)
         target["members"] = []
         snapshot["groups"].append(target)
     sources = {source_of[key]["id"]: source_of[key] for key in keys}
@@ -137,12 +160,12 @@ def edit_parents(snapshot, action, ids, target_id=None):
             if set(ids).intersection(parent["children"]):
                 parent["children"] = [gid for gid in parent["children"] if gid not in ids]
                 parent["confirmed"] = False
-        if action == "create":
+        if action in ("create", "remove"):
             target = dict(id="parent-" + uuid4().hex[:12], children=[], confirmed=False)
+            assign_display_code(snapshot, target)
             snapshot["parent_groups"].append(target)
-        if action != "remove":
-            target["children"].extend(ids)
-            target["confirmed"] = False
+        target["children"].extend(ids)
+        target["confirmed"] = False
     else:
         raise ValueError("不支持的母层操作")
     snapshot["dirty"] = True

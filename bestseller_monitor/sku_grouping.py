@@ -516,6 +516,7 @@ def search_values(member: dict, group: dict, shops: dict[str, str]) -> tuple[str
         member.get("offer_id", ""),
         member.get("sku_id", ""),
         group.get("id", ""),
+        group.get("display_code", ""),
         member.get("shop_key", ""),
         shops.get(member.get("shop_key", ""), ""),
     )

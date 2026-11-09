@@ -504,6 +504,8 @@ class AnalysisService:
             apply_saved_sku(snapshot, previous)
             snapshot['model_tasks'] = copy.deepcopy(previous.get('model_tasks', {}))
             snapshot['matching_options'] = copy.deepcopy(previous.get('matching_options', {}))
+            if previous.get('id') == snapshot.get('id'):
+                snapshot['used_group_display_codes'] = copy.deepcopy(previous.get('used_group_display_codes', []))
         def apply_shared():
             # 收取进来的 SKU 决定在本地草稿回放之后、编码规则之前套上（票 08）；
             # 与本地人工主张矛盾的记进 SKU 冲突账，本地决定永不被覆盖。
@@ -539,6 +541,15 @@ class AnalysisService:
         snapshot.pop('_defer_parent_groups', None)
         from .sku_confirmation import ensure_parent_groups
         same_analysis = previous and previous.get('id') == snapshot.get('id')
+        from .sku_confirmation import assign_display_code
+        old_groups = {g['id']: g for g in previous.get('groups', [])} if same_analysis else {}
+        for group in snapshot['groups']:
+            old = old_groups.get(group['id'])
+            if old:
+                if old.get('display_code'):
+                    group['display_code'] = old['display_code']
+            else:
+                assign_display_code(snapshot, group)
         ensure_parent_groups(snapshot, [] if same_analysis else evidence)
         refresh_sku(snapshot)
         from .sku_confirmation import record_program_results

@@ -118,6 +118,67 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         self.assertEqual('A · 杯子 · 红 #A#', new['name'])
         self.assertEqual(3, sum(len(g['members']) for g in d['groups']))
 
+    def test_remove_children_from_multiple_parents_creates_one_parent_and_persists(self):
+        d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
+        self.service.confirm_groups(aid, ids)
+        d = self.service.edit_parent_groups(aid, 'create', [ids[0]])
+        d = self.service.edit_parent_groups(aid, 'create', [ids[1]])
+        old_parents = {p['id'] for p in d['parent_groups']}
+        d = self.service.edit_parent_groups(aid, 'remove', ids[::-1])
+        self.assertEqual(1, len(d['parent_groups']))
+        parent = d['parent_groups'][0]
+        self.assertNotIn(parent['id'], old_parents)
+        self.assertEqual(ids[::-1], parent['children'])
+        self.assertEqual(next(g['name'] for g in d['groups'] if g['id'] == ids[-1]), parent['name'])
+        self.assertFalse(parent['confirmed'])
+        self.assertTrue(all(g['confirmed'] for g in d['groups']))
+        saved = self.service.save_draft(aid)
+        restarted = AnalysisService(self.service.config, running=lambda: False)
+        self.assertEqual(saved['parent_groups'], restarted.get(aid)['parent_groups'])
+
+    def test_remove_child_invalidates_original_parent_and_preserves_child_confirmation(self):
+        d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
+        self.service.confirm_groups(aid, ids)
+        d = self.service.edit_parent_groups(aid, 'create', ids)
+        original = d['parent_groups'][0]['id']
+        self.service.edit_parent_groups(aid, 'confirm', [original])
+        d = self.service.edit_parent_groups(aid, 'remove', [ids[0]])
+        self.assertEqual(2, len(d['parent_groups']))
+        by_id = {p['id']: p for p in d['parent_groups']}
+        self.assertEqual(ids[1:], by_id[original]['children'])
+        self.assertTrue(all(not p['confirmed'] for p in by_id.values()))
+        self.assertTrue(all(g['confirmed'] for g in d['groups']))
+
+    def test_new_group_display_codes_are_unique_retired_and_persisted(self):
+        d = self.start(); aid = d['id']
+        if not any(len(g['members']) == 2 for g in d['groups']):
+            first, second = d['groups'][:2]
+            d = self.service.edit_skus(aid, 'move', second['members'], first['id'])
+        original = next(g for g in d['groups'] if len(g['members']) == 2)
+        d = self.service.edit_skus(aid, 'split', [original['members'][0]])
+        created = next(g for g in d['groups'] if g['id'].startswith('sku-manual-'))
+        code = created['display_code']
+        parent = next(p for p in d['parent_groups'] if p['id'] == created['parent_id'])
+        self.assertRegex(code, r'^[A-Za-z0-9]{1,4}$')
+        self.assertRegex(parent['display_code'], r'^[A-Za-z0-9]{1,4}$')
+        self.assertNotEqual(code, parent['display_code'])
+        d = self.service.edit_skus(aid, 'move', created['members'], original['id'])
+        original = next(g for g in d['groups'] if g['id'] == original['id'])
+        d = self.service.edit_skus(aid, 'split', [original['members'][0]])
+        replacement = next(g for g in d['groups'] if g['id'].startswith('sku-manual-'))
+        self.assertNotEqual(code, replacement['display_code'])
+        saved = self.service.save_draft(aid)
+        restarted = AnalysisService(self.service.config, running=lambda: False).get(aid)
+        self.assertEqual(saved['groups'], restarted['groups'])
+        self.assertEqual(saved['parent_groups'], restarted['parent_groups'])
+        retried = self.service.retry_matching(aid)
+        old_codes = {g['id']: g.get('display_code') for g in saved['groups'] + saved['parent_groups']}
+        new_codes = {g['id']: g.get('display_code') for g in retried['groups'] + retried['parent_groups']}
+        for group_id in old_codes.keys() & new_codes.keys():
+            self.assertEqual(old_codes[group_id], new_codes[group_id])
+        self.assertEqual(len([code for code in new_codes.values() if code]),
+                         len({code for code in new_codes.values() if code}))
+
     def test_parent_atomicity_transfer_cleanup_and_withdraw(self):
         d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
         for gid in ids:
