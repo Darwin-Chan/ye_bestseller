@@ -169,6 +169,7 @@ class TwoLevelBrowserTests(unittest.TestCase):
         self.page.locator("#addQuery").fill("outside")
         self.page.get_by_role("checkbox", name="添加 SKU outside", exact=True).check()
         self.button("确认添加").click()
+        self.execute()
         expect(self.page.locator('#addDialog')).not_to_be_visible()
         expect(self.page.locator("#groupDetail .sku-evidence-card")).to_have_count(3)
         expect(self.page.locator('#groupDetail [data-sku="outside"]')).to_contain_text("同次商品主图代填，非 SKU 专图")

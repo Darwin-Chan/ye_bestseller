@@ -188,6 +188,13 @@ class TwoLevelConfirmationTests(unittest.TestCase):
         restarted = AnalysisService(self.service.config, running=lambda: False).get(aid)
         self.assertEqual(saved['groups'], restarted['groups'])
         self.assertEqual(saved['parent_groups'], restarted['parent_groups'])
+        retried = self.service.retry_matching(aid)
+        old_codes = {g['id']: g.get('display_code') for g in saved['groups'] + saved['parent_groups']}
+        new_codes = {g['id']: g.get('display_code') for g in retried['groups'] + retried['parent_groups']}
+        for group_id in old_codes.keys() & new_codes.keys():
+            self.assertEqual(old_codes[group_id], new_codes[group_id])
+        self.assertEqual(len([code for code in new_codes.values() if code]),
+                         len({code for code in new_codes.values() if code}))
 
     def test_parent_atomicity_transfer_cleanup_and_withdraw(self):
         d = self.start(); aid = d['id']; ids = [g['id'] for g in d['groups']]
