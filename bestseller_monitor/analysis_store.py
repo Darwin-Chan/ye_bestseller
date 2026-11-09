@@ -166,6 +166,9 @@ class DraftStore:
                 for statement in SKU_DECISION_TABLES.values():
                     conn.execute(statement)
                 conn.execute(_SKU_CONFLICT_DDL)
+                conn.execute("""CREATE TABLE IF NOT EXISTS sku_legacy_exclusions (
+                    kind TEXT NOT NULL, payload TEXT NOT NULL, archived_at TEXT NOT NULL,
+                    PRIMARY KEY(kind,payload))""")
                 conn.execute("""CREATE TABLE IF NOT EXISTS analysis_draft_save_order (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                     draft_id TEXT NOT NULL UNIQUE)""")
@@ -904,19 +907,29 @@ def _write_sku_ledger(conn, present, decisions, *, machine, saved_at):
     - 排除身份、排除对同规（排除对两端都在场才可改写）。
     """
     old = _read_sku_ledger(conn)
+    preserve_exclusions = decisions.get('preserve_legacy_exclusions', False)
     new_groups = {frozenset(member for member, _ in row['members']): row
                   for row in decisions['groups']}
+    if preserve_exclusions:
+        # An explicit new decision can reuse an old exclusion's member set. Keep
+        # its complete original row in history before freeing the active key.
+        for row in old['groups']:
+            if row.get('excluded') and frozenset(member for member, _ in row['members']) in new_groups:
+                _archive_sku_exclusion(conn, 'group', row, saved_at)
+                conn.execute('DELETE FROM sku_manual_groups WHERE members=?', (_sku_group_key(row['members']),))
     _rewrite_sku_ledger_rows(
-        old['groups'], new_groups, machine=machine,
+        [row for row in old['groups'] if not preserve_exclusions or not row.get('excluded')], new_groups, machine=machine,
         key_of=lambda row: frozenset(member for member, _ in row['members']),
         present_ok=lambda row: {member for member, _ in row['members']} <= present,
         source_of_old=lambda row: source_of(row, machine),
         delete=lambda row: conn.execute('DELETE FROM sku_manual_groups WHERE members=?',
                                         (_sku_group_key(row['members']),)),
         insert=lambda row, source: _insert_sku_group(conn, row, source=source, saved_at=saved_at))
+    legacy_skus = {entry[0] for entry in old["excluded_skus"]}
+    legacy_skus.update(key for row in old["groups"] if row.get("excluded") for key, _ in row["members"])
     new_skus = {entry[0]: entry for entry in decisions['excluded_skus']}
     _rewrite_sku_ledger_rows(
-        old['excluded_skus'], new_skus, machine=machine,
+        [] if preserve_exclusions else old['excluded_skus'], {} if preserve_exclusions else new_skus, machine=machine,
         key_of=lambda entry: entry[0],
         present_ok=lambda entry: entry[0] in present,
         source_of_old=lambda entry: _sku_exclusion_source(entry, machine),
@@ -927,7 +940,7 @@ def _write_sku_ledger(conn, present, decisions, *, machine, saved_at):
             (entry[0], saved_at, source)))
     new_pairs = {frozenset((row[0], row[1])): row for row in decisions['excluded_pairs']}
     _rewrite_sku_ledger_rows(
-        old['excluded_pairs'], new_pairs, machine=machine,
+        [pair for pair in old['excluded_pairs'] if not preserve_exclusions or not legacy_skus.intersection(pair[:2])], new_pairs, machine=machine,
         key_of=lambda pair: frozenset((pair[0], pair[1])),
         present_ok=lambda pair: {pair[0], pair[1]} <= present,
         source_of_old=lambda pair: _sku_pair_source(pair, machine),
@@ -966,6 +979,18 @@ def _insert_sku_group(conn, row, *, source, saved_at):
          row['group_id'], saved_at, source))
 
 
+def _archive_sku_exclusion(conn, kind, row, seen_at, *, incoming=False):
+    """Retain the exact legacy row, including original date and provenance."""
+    if kind == 'group' and not incoming:
+        original = conn.execute('SELECT * FROM sku_manual_groups WHERE members=?',
+                                (_sku_group_key(row['members']),)).fetchone()
+        payload = dict(original) if original else row
+    else:
+        payload = row
+    conn.execute('INSERT OR IGNORE INTO sku_legacy_exclusions(kind,payload,archived_at) VALUES(?,?,?)',
+                 (kind, json.dumps(payload, ensure_ascii=False, sort_keys=True), seen_at))
+
+
 class _SkuLedgerMerge:
     """一次收取（或种子写入）里的 SKU 账本并入（票 08）。
 
@@ -986,6 +1011,9 @@ class _SkuLedgerMerge:
         self.conflicts = []
 
     def run(self, decisions):
+        self.legacy = {entry[0] for entry in self.local['excluded_skus'] + decisions['excluded_skus']}
+        self.legacy.update(member for row in self.local['groups'] + decisions['groups']
+                           if row.get('excluded') for member, _ in row['members'])
         for row in decisions['groups']:
             self.group(row)
         for entry in decisions['excluded_skus']:
@@ -995,17 +1023,27 @@ class _SkuLedgerMerge:
 
     def group(self, row):
         """一条外来人工组：同一条跳过或同源更新、矛盾记冲突、其余并入（含状态更新）。"""
+        if row.get('excluded'):
+            historical = dict(row, machine_id=source_of(row, self.source))
+            _archive_sku_exclusion(self.conn, 'group', historical, self.seen_at, incoming=True)
+            self._adopt('sku_manual_groups',
+                        'INSERT OR IGNORE INTO sku_manual_groups'
+                        '(members,confirmed,excluded,group_id,saved_at,machine_id) VALUES(?,?,?,?,?,?)',
+                        (_sku_group_key(row['members']), int(bool(row['confirmed'])), 1,
+                         row['group_id'], self.seen_at, source_of(row, self.source)))
+            return
         members = [(member, member_version) for member, member_version in row['members']]
         idents = {member for member, _ in members}
         source = source_of(row, self.source)
         content = _sku_group_content(members, row, source)
         # 同一成员集就是同一条决定：版本只是内容刷新，不作第二行并存（否则重复行会越积越多）。
-        same = [other for other in self.local['groups']
+        active_groups = [other for other in self.local['groups'] if not other.get('excluded')]
+        same = [other for other in active_groups
                 if {member for member, _ in other['members']} == idents]
         if same and any(source_of(other, '') != source for other in same):
             return                                 # 别的机器已记过同一决定：先到者保留，幂等跳过
         opponents, superseded = [], []
-        for other in self.local['groups']:
+        for other in active_groups:
             other_idents = {member for member, _ in other['members']}
             if other_idents == idents or not (other_idents & idents):
                 continue                           # 同一成员集在上面判过；不相交与这条无关
@@ -1017,19 +1055,14 @@ class _SkuLedgerMerge:
                 opponents.append((kind,
                                   _sku_group_content(other['members'], other, source_of(other, ''))))
         for pair in self.local['excluded_pairs']:
+            if self.legacy.intersection(pair[:2]):
+                continue
             if not {pair[0], pair[1]} <= idents:
                 continue
             if _sku_pair_source(pair, '') == source:
                 superseded.append(('pair', pair))
             else:
                 opponents.append((CONFLICT_GROUP_VS_EXCLUSION, _sku_pair_content(pair)))
-        for entry in self.local['excluded_skus']:
-            if entry[0] not in idents:
-                continue
-            if _sku_exclusion_source(entry, '') == source:
-                superseded.append(('sku', entry))
-            else:
-                opponents.append((CONFLICT_GROUP_VS_EXCLUSION, _sku_exclusion_content(entry)))
         if opponents:
             self._conflict_kinds(opponents, content)
             return
@@ -1037,6 +1070,10 @@ class _SkuLedgerMerge:
         if same:
             self._retire_groups(same)              # 同一台机器在更新自己（版本/确认/排除）
         self._retire(superseded)
+        for old in self.local['groups']:
+            if old.get('excluded') and {member for member, _ in old['members']} == idents:
+                _archive_sku_exclusion(self.conn, 'group', old, self.seen_at)
+                self.conn.execute('DELETE FROM sku_manual_groups WHERE members=?', (_sku_group_key(old['members']),))
         self._adopt('sku_manual_groups',
                     'INSERT OR IGNORE INTO sku_manual_groups'
                     '(members,confirmed,excluded,group_id,saved_at,machine_id) VALUES(?,?,?,?,?,?)',
@@ -1044,33 +1081,24 @@ class _SkuLedgerMerge:
                      row['group_id'], self.seen_at, source))
 
     def excluded_sku(self, entry):
-        """一条外来排除身份：同一条跳过或同源更新、与本机组矛盾记冲突、其余并入。"""
-        ident = entry[0]
+        """Old-machine exclusions are history; never retire a manual group."""
         source = _sku_exclusion_source(entry, self.source)
-        content = _sku_exclusion_content([ident, source])
-        current = [other for other in self.local['excluded_skus'] if other[0] == ident]
-        if current and not all(_sku_exclusion_source(other, '') == source for other in current):
-            return
-        rows = [row for row in self.local['groups']
-                if ident in {member for member, _ in row['members']}]
-        opponents = [(CONFLICT_GROUP_VS_EXCLUSION,
-                      _sku_group_content(row['members'], row, source_of(row, '')))
-                     for row in rows if source_of(row, '') != source]
-        if opponents:
-            self._conflict_kinds(opponents, content)
-            return
-        self._retire([('sku', other) for other in current])   # 让位在确认无矛盾之后（审查 B1）
-        self._retire([('group', row) for row in rows])
+        _archive_sku_exclusion(self.conn, 'sku', [entry[0], source], self.seen_at)
         self._adopt('sku_excluded_skus',
-                    'INSERT OR IGNORE INTO sku_excluded_skus(identity,saved_at,machine_id)'
-                    ' VALUES(?,?,?)',
-                    (ident, self.seen_at, source))
+                    'INSERT OR IGNORE INTO sku_excluded_skus(identity,saved_at,machine_id) VALUES(?,?,?)',
+                    (entry[0], self.seen_at, source))
 
     def excluded_pair(self, pair):
         """一条外来排除对：同一条跳过或同源更新、两端同组矛盾记冲突、其余并入。"""
         left, right = pair[0], pair[1]
         source = _sku_pair_source(pair, self.source)
         content = _sku_pair_content([left, right, source])
+        if self.legacy.intersection((left, right)):
+            _archive_sku_exclusion(self.conn, 'pair', [left, right, source], self.seen_at)
+            self._adopt('sku_excluded_pairs',
+                        'INSERT OR IGNORE INTO sku_excluded_pairs(pair_a,pair_b,saved_at,machine_id) VALUES(?,?,?,?)',
+                        (left, right, self.seen_at, source))
+            return
         current = [other for other in self.local['excluded_pairs']
                    if {other[0], other[1]} == {left, right}]
         if current and not all(_sku_pair_source(other, '') == source for other in current):

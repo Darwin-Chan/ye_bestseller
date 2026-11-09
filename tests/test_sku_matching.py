@@ -171,22 +171,22 @@ class SkuMatchingTests(unittest.TestCase):
                 else:
                     self.assertEqual("", text["sku_name"])
 
-    def test_manual_exclusion_saved_while_model_is_in_flight_wins_at_application(self):
+    def test_manual_split_saved_while_model_is_in_flight_wins_at_application(self):
         a = self.seed("#A#", image=product_picture("red"))
         b = self.seed("无码", shop="B01", image=product_picture("blue"))
-        self.result = dict(same=False, confidence=.95, reason="不同主体")
+        self.result = dict(same=True, confidence=.95, reason="主体一致")
         first = self.service.start("2026-09-07", "2026-09-14")
         self.service.save_draft(first["id"])
-        # Changed evidence forces a real new external judgment; human saves an exclusion during it.
+        # Changed evidence forces a new judgment while a human splits the existing pair.
         self.observe("2026-09-14", [dict(sku_id="s", sku_name="无码", sku_stock=90)], shop="B01", image=product_picture("green"))
         def response(content):
-            excluded = self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
-            self.service.save_draft(excluded["id"])
+            split = self.service.edit_skus(first["id"], "split", [b])
+            self.service.save_draft(split["id"])
             return dict(same=True, confidence=.95, reason="主体一致")
         self.result = response
         result = self.service.start("2026-09-07", "2026-09-14")
         self.assertNotEqual(self.group_for(result, a)["id"], self.group_for(result, b)["id"])
-        self.assertTrue(self.group_for(result, b)["excluded_group"])
+        self.assertTrue(self.group_for(result, b)["manual_membership"])
 
     def test_two_unencoded_skus_have_one_legal_membership_not_reciprocal_moves(self):
         a = self.seed("红", image=product_picture("red"))
@@ -331,17 +331,17 @@ class SkuMatchingTests(unittest.TestCase):
         self.assertTrue(again["groups"][0]["confirmed"])
         self.assertEqual(0, len(self.calls))
 
-    def test_identity_exclusion_blocks_images_even_after_new_evidence(self):
+    def test_manual_split_blocks_images_even_after_new_evidence(self):
         a = self.seed("#A#", image=product_picture("red"))
         b = self.seed("无码", shop="B01", image=product_picture("blue"))
         result = self.service.start("2026-09-07", "2026-09-14")
-        result = self.service.edit_group(result["id"], "exclude", self.group_for(result, b)["id"], b)
+        result = self.service.edit_skus(result["id"], "split", [b])
         self.service.save_draft(result["id"])
         self.observe("2026-09-14", [dict(sku_id="s", sku_name="改名", sku_stock=90)], shop="B01", image=product_picture("green"))
         self.calls.clear()
         again = self.service.start("2026-09-07", "2026-09-14")
         self.assertEqual(0, len(self.calls))
-        self.assertTrue(self.group_for(again, b)["excluded_group"])
+        self.assertTrue(self.group_for(again, b)["manual_membership"])
         self.assertNotEqual(self.group_for(again, a)["id"], self.group_for(again, b)["id"])
 
     def test_definite_negative_reuses_but_changed_sku_evidence_does_not(self):
@@ -514,10 +514,9 @@ class SkuMatchingBrowserTests(unittest.TestCase):
         card = self.page.locator('[data-sku="s"]')
         expect(card).to_contain_text("图文依据")
         expect(card).to_contain_text("主体形状与构造一致")
-        expect(card).to_contain_text("SKU 专图")
-        expect(card).not_to_contain_text("同次商品主图代填")
+        expect(card).to_contain_text("同次商品主图代填，非 SKU 专图")
         expect(card).to_contain_text("新增 SKU")
-        expect(self.page.locator('[data-sku="coded"]')).to_contain_text("SKU 专图")
+        expect(self.page.locator('[data-sku="coded"] .sku-anomalies')).to_have_count(0)
         expect(self.page.locator("#groupDetail")).to_contain_text("整个组需要重新确认")
         expect(card).not_to_contain_text("95%")
         self.retain("image-addition-pending")
@@ -525,10 +524,10 @@ class SkuMatchingBrowserTests(unittest.TestCase):
         self.page.locator("#saveDraft").click()
         expect(self.page.locator("#saveStatus")).to_contain_text("已保存")
         self.page.reload()
-        expect(self.page.locator("#results")).to_be_visible()
-        self.page.locator("#backToReview").click()
+        expect(self.page.locator("#reviewPage")).to_be_visible()
+        self.page.locator(".review-tabs [data-tab=confirmed]").click()
         expect(self.page.locator(".group-status")).to_have_text("已确认")
-        expect(self.page.locator('[data-sku="s"]')).to_contain_text("图文依据")
+        expect(self.page.locator('[data-sku="s"]')).to_contain_text("主体形状与构造一致")
         self.retain("image-addition-confirmed-restored")
         self.assertEqual(1, len(self.calls))
 

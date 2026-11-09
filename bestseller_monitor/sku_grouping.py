@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from hashlib import sha256
-from uuid import uuid4
 
 from .stock_series import aggregate_points
 from .sku_codes import changed_evidence
@@ -139,6 +138,9 @@ def refresh(snapshot: dict) -> None:
     snapshot["ranking"] = [group["id"] for group in sorted(
         snapshot["groups"], key=lambda group: (-group.get("sales", 0), group["id"]))]
 
+    from .sku_confirmation import refresh as refresh_confirmation
+    refresh_confirmation(snapshot)
+
 
 def _find(snapshot: dict, group_id: str) -> dict:
     group = next((group for group in snapshot["groups"] if group["id"] == group_id), None)
@@ -147,13 +149,9 @@ def _find(snapshot: dict, group_id: str) -> dict:
     return group
 
 
-def _remove_pair(excluded: list[list[str]], left: str, right: str) -> list[list[str]]:
-    target = frozenset((left, right))
-    return [pair for pair in excluded if frozenset(pair) != target]
-
-
 def bind_manual_members(snapshot: dict, group: dict, *, confirmed: bool = False) -> None:
     """Bind only the current membership; a later automatic addition is not human approval."""
+    group.pop("restored_exclusion_only", None)
     group["manual_membership"] = True
     group["manual_members"] = _group_member_ids(group)
     members = _member_map(snapshot)
@@ -170,82 +168,58 @@ def bind_manual_members(snapshot: dict, group: dict, *, confirmed: bool = False)
 
 
 def edit_group(snapshot: dict, action: str, group_id: str, member: dict, target_id: str | None = None) -> None:
-    members = _member_map(snapshot)
-    key = identity(member)
-    if key not in members:
-        raise ValueError("SKU 已不在当前分析，请刷新后重试")
-    source = _find(snapshot, group_id)
-    source_member = next((item for item in source["members"] if identity(item) == key), None)
-    if source_member is None:
-        raise ValueError("SKU 已不在当前组，请刷新后重试")
-    excluded = [list(pair) for pair in snapshot.get("excluded", [])]
-    excluded_skus = set(snapshot.get("excluded_skus", []))
-
-    if action in ("move", "rejoin"):
-        target = _find(snapshot, target_id or "")
-        if target is source:
-            raise ValueError("请选择其他有效目标组")
-        # Moving/rejoining is an explicit human override: it clears every
-        # persisted exclusion edge for this SKU, not only edges to the target.
-        # This is important when an excluded singleton is moved back to a
-        # group after a later analysis.
-        source["members"].remove(source_member)
-        target["members"].append(source_member)
-        excluded = [pair for pair in excluded if key not in pair]
-        target["excluded_group"] = False
-        target["manual_reason"] = ""
-        source["confirmed"] = False
-        target["confirmed"] = False
-        source["adjusted"] = True
-        target["adjusted"] = True
-    elif action in ("remove", "exclude"):
-        if action == "remove":
-            excluded_group = False
-            reason = ""
-        else:
-            if source.get("excluded_group") and len(source.get("members", [])) == 1:
-                raise ValueError("该 SKU 已人工排除，请先撤销排除或重新归组")
-            excluded_group = True
-            reason = "人工排除"
-        source_others = [item for item in source["members"] if identity(item) != key]
-        source["members"].remove(source_member)
-        target = _new_group(source_member, group_id="sku-manual-" + uuid4().hex[:12], excluded=excluded_group,
-                            existing_ids=(g["id"] for g in snapshot["groups"]))
-        target["manual_reason"] = reason
-        target["adjusted"] = True
-        source["confirmed"] = False
-        source["adjusted"] = True
-        snapshot["groups"].append(target)
-        if action == "exclude":
-            for other in source_others:
-                excluded.append(_pair(key, identity(other)))
-        else:
-            # Removing a SKU is an explicit human edit. Do not preserve
-            # exclusion edges that refer to the removed SKU.
-            excluded = [pair for pair in excluded if key not in pair]
-        if not source["members"]:
-            snapshot["groups"].remove(source)
-    elif action == "undo_exclude":
-        if not source.get("excluded_group"):
-            raise ValueError("当前 SKU 没有人工排除")
-        source["excluded_group"] = False
-        source["manual_reason"] = ""
-        source["adjusted"] = True
-        excluded = [pair for pair in excluded if key not in pair]
-    else:
+    """Compatibility API for existing clients; all SKU edits use one batch path."""
+    if action not in ("move", "rejoin", "remove"):
         raise ValueError("不支持的 SKU 分组操作")
-
-    if action == "exclude":
-        excluded_skus.add(key)
-    else:
-        excluded_skus.discard(key)
-    snapshot["excluded_skus"] = sorted(excluded_skus)
-    bind_manual_members(snapshot, source)
-    if action in ("move", "rejoin", "remove", "exclude"):
-        bind_manual_members(snapshot, target)
-    snapshot["excluded"] = sorted({tuple(pair) for pair in excluded})
-    snapshot["dirty"] = True
+    source = _find(snapshot, group_id)
+    if identity(member) not in {identity(ref) for ref in source["members"]}:
+        raise ValueError("SKU 已不在当前组，请刷新后重试")
+    from .sku_confirmation import edit_skus
+    edit_skus(snapshot, "split" if action == "remove" else "move", [member], target_id)
     refresh(snapshot)
+
+
+def restore_exclusions(snapshot: dict, legacy_keys=None) -> None:
+    """Restore legacy excluded SKUs in the working draft, without writing it."""
+    excluded = set(snapshot.get("excluded_skus", []))
+    excluded.update(identity(ref) for group in snapshot.get("groups", [])
+                    if group.get("excluded_group") for ref in group.get("members", []))
+    if legacy_keys is not None:
+        # Historical exclusions have no authority over a newer, ordinary manual decision.
+        claimed = {identity(ref) for group in snapshot.get("groups", [])
+                   if not group.get("restored_exclusion_only") and not group.get("excluded_group")
+                   and any(group.get(k) for k in ("manual_membership", "adjusted", "confirmed"))
+                   for ref in group.get("members", [])}
+        excluded.update(set(legacy_keys) - claimed)
+    present = set(_member_map(snapshot))
+    excluded &= present
+    if not excluded:
+        return
+    for group in list(snapshot.get("groups", [])):
+        restored = [ref for ref in group.get("members", []) if identity(ref) in excluded]
+        if not restored:
+            continue
+        was_excluded = group.get("excluded_group") or len(group["members"]) == len(restored)
+        group.update(excluded_group=False, manual_reason="", confirmed=False, manual_membership=True)
+        if was_excluded:
+            group["restored_exclusion_only"] = True
+        if len(group["members"]) > 1:
+            group["members"] = [ref for ref in group["members"] if identity(ref) not in excluded]
+            for ref in restored:
+                recovered = _new_group(ref, group_id="sku-restored-" + sha256(identity(ref).encode()).hexdigest()[:12],
+                                       existing_ids=(g["id"] for g in snapshot["groups"]))
+                recovered["restored_exclusion_only"] = True
+                recovered["manual_membership"] = True
+                recovered["manual_members"] = _group_member_ids(recovered)
+                snapshot["groups"].append(recovered)
+        group["manual_members"] = _group_member_ids(group)
+    snapshot["excluded_skus"] = []
+    snapshot["excluded"] = [pair for pair in snapshot.get("excluded", [])
+                            if not any(key in excluded for key in pair)]
+    restored_keys = excluded | set(snapshot.get("restored_exclusion_keys", []))
+    snapshot["restored_exclusion_keys"] = sorted(restored_keys)
+    snapshot["restored_exclusion_count"] = len(restored_keys)
+    snapshot["dirty"] = True
 
 
 def apply_saved(snapshot: dict, saved: dict) -> None:
@@ -255,6 +229,14 @@ def apply_saved(snapshot: dict, saved: dict) -> None:
     or newly added SKU keeps the manual grouping where possible but returns the
     affected group to pending confirmation.
     """
+    import copy
+    saved = copy.deepcopy(saved)
+    restore_exclusions(saved)
+    if saved.get("restored_exclusion_count"):
+        snapshot["restored_exclusion_count"] = saved["restored_exclusion_count"]
+        snapshot["restored_exclusion_keys"] = list(saved.get("restored_exclusion_keys", []))
+    if snapshot.get("id") == saved.get("id"):
+        snapshot["parent_groups"] = copy.deepcopy(saved.get("parent_groups", []))
     members = _member_map(snapshot)
     previous_members = _member_map(saved)
     saved_groups = saved.get("groups", [])
@@ -306,6 +288,8 @@ def apply_saved(snapshot: dict, saved: dict) -> None:
             member["multiple_candidates"] = True
             member["candidate_groups"] = list(before.get("candidate_groups", []))
         if before and evidence_version(before) == evidence_version(member):
+            if before.get("program_match"):
+                member["program_match"] = copy.deepcopy(before["program_match"])
             member["image_judgments"] = [dict(judgment, cached=True) for judgment in before.get("image_judgments", [])
                 if judgment["member"] in members and judgment["member"] in previous_members
                 and evidence_version(previous_members[judgment["member"]]) == evidence_version(members[judgment["member"]])]
@@ -317,15 +301,17 @@ def apply_saved(snapshot: dict, saved: dict) -> None:
 def shareable_decisions(snapshot: dict) -> dict:
     """这次保存要带进 SKU 账本的人工决定（跨机共享的账本来源，票 08）。
 
-    只带人工绑定／确认／排除过的组（与 `apply_saved` 认的同一组旗标），成员取绑定集合
+    只带人工绑定／确认过的组（历史排除恢复的临时组不作为新判断发布），成员取绑定集合
     （`manual_members`，缺省全部成员），带当前证据版本与组 ID——组 ID 随行，跨机回放
     保住之后推荐语境摘要才能对上；未确认的自动中间态、模型结果都不带，账本只装决定。
-    排除身份与排除对按身份带（不带版本）。
+    非排除判断留下的分离对按身份带（不带版本）；旧排除账本由存储层保留为历史。
     """
     from .sku_matching import evidence_version
     members = _member_map(snapshot)
     groups = []
     for group in snapshot.get("groups", []):
+        if group.get("restored_exclusion_only"):
+            continue
         if not any(group.get(field) for field in
                    ("manual_membership", "adjusted", "confirmed", "excluded_group")):
             continue
@@ -338,6 +324,7 @@ def shareable_decisions(snapshot: dict) -> dict:
                        "machine_id": ""})
     return {
         "groups": groups,
+        "preserve_legacy_exclusions": True,
         "excluded_skus": [[key, ""] for key in sorted(snapshot.get("excluded_skus", []))],
         "excluded_pairs": [[pair[0], pair[1], ""] for pair in
                            sorted({tuple(pair) for pair in snapshot.get("excluded", [])})],
@@ -371,7 +358,7 @@ def apply_shared(snapshot: dict, ledger: dict) -> tuple[int, list[dict]]:
     applied, conflicts = 0, []
 
     def claimed(group) -> bool:
-        return group is not None and any(
+        return group is not None and not group.get("restored_exclusion_only") and any(
             group.get(field) for field in ("manual_membership", "excluded_group", "confirmed"))
 
     def local_group_entry(group) -> dict:

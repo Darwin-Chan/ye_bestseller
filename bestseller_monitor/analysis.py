@@ -506,7 +506,20 @@ class AnalysisService:
         def apply_shared():
             # 收取进来的 SKU 决定在本地草稿回放之后、编码规则之前套上（票 08）；
             # 与本地人工主张矛盾的记进 SKU 冲突账，本地决定永不被覆盖。
-            _, conflicts = apply_shared_sku(snapshot, self.store.sku_ledger())
+            ledger = self.store.sku_ledger()
+            legacy = {row[0] for row in ledger['excluded_skus']}
+            legacy.update(key for row in ledger['groups'] if row.get('excluded') for key, _ in row['members'])
+            from .sku_grouping import identity as sku_identity
+            present = {sku_identity(m) for m in snapshot['members']}
+            restored = set(snapshot.get('restored_exclusion_keys', [])) | (legacy & present)
+            if restored:
+                snapshot.update(restored_exclusion_keys=sorted(restored), restored_exclusion_count=len(restored))
+            ledger['groups'] = [row for row in ledger['groups'] if not row.get('excluded')]
+            ledger['excluded_skus'] = []
+            ledger['excluded_pairs'] = [pair for pair in ledger['excluded_pairs'] if not legacy.intersection(pair[:2])]
+            from .sku_grouping import restore_exclusions
+            restore_exclusions(snapshot, legacy)
+            _, conflicts = apply_shared_sku(snapshot, ledger)
             if conflicts:
                 self.store.record_sku_replay_conflicts(conflicts, seen_at=utcnow())
         apply_shared()
@@ -522,6 +535,8 @@ class AnalysisService:
         from .sku_matching import apply as apply_sku_images
         apply_sku_images(snapshot, self.config.matching, stop=stop, reload_manual=reload_manual,
                          previous_snapshot=previous, machine=self.config.machine)
+        from .sku_confirmation import record_program_results
+        record_program_results(snapshot)
 
     def retry_matching(self, analysis_id, progress=None, stop=None):
         with self._lock:
@@ -645,6 +660,8 @@ class AnalysisService:
                     group.setdefault('manual_membership', True)
             from .sku_lifecycle import restore_stop_reasons
             restore_stop_reasons(snapshot)
+            from .sku_grouping import restore_exclusions
+            restore_exclusions(snapshot)
             refresh_sku(snapshot)
             from .sku_matching import LIMITATIONS
             snapshot['limitations'] = list(LIMITATIONS)
@@ -721,9 +738,9 @@ class AnalysisService:
             if snapshot is None:
                 raise ValueError('分析已不存在，请重新选择日期')
             if snapshot.get('member_kind') == 'sku':
-                if require_confirmed and pending_groups(snapshot):
-                    raise ValueError('还有待确认的同款组，请先完成确认')
                 refresh_sku(snapshot)
+                if require_confirmed and not snapshot['confirmation_gate']['ready']:
+                    raise ValueError('；'.join(snapshot['confirmation_gate']['reasons']))
                 saved_at = utcnow()
                 payload = copy.deepcopy(snapshot)
                 payload.update(dirty=False, saved_at=saved_at)
@@ -908,12 +925,37 @@ class AnalysisService:
                 self._guard_product_operation(snapshot)
             if snapshot.get('dirty'):
                 raise ValueError('当前分析有未保存的修改，请先保存再导出')
+            if snapshot.get('member_kind') == 'sku':
+                refresh_sku(snapshot)
+                if not snapshot['confirmation_gate']['ready']:
+                    raise ValueError('；'.join(snapshot['confirmation_gate']['reasons']))
             if pending_groups(snapshot):
                 raise ValueError('还有待确认的同款组，请先完成确认')
             start, end = snapshot['start'], snapshot['end']
         # 写盘放在锁外：导出只读快照，重名冲突由写入端的序号兜底。
         path = write_report(self.config.output, report_name(start, end, utcnow()), html)
         return {'path': str(path)}
+
+    def _edit_sku_confirmation(self, analysis_id, operation, *args):
+        with self._lock:
+            if analysis_id not in self._snapshots:
+                raise ValueError('分析已不存在')
+            snapshot = copy.deepcopy(self._snapshots[analysis_id])
+            if snapshot.get('member_kind') != 'sku':
+                raise ValueError('仅支持 SKU 分析')
+            self._guard_sku_operation(snapshot)
+            operation(snapshot, *args)
+            refresh_sku(snapshot)
+            self._snapshots[analysis_id] = snapshot
+            return copy.deepcopy(snapshot)
+
+    def edit_skus(self, analysis_id, action, members, target_id=None):
+        from .sku_confirmation import edit_skus
+        return self._edit_sku_confirmation(analysis_id, edit_skus, action, members, target_id)
+
+    def edit_parent_groups(self, analysis_id, action, group_ids, target_id=None):
+        from .sku_confirmation import edit_parents
+        return self._edit_sku_confirmation(analysis_id, edit_parents, action, group_ids, target_id)
 
     def edit_group(self, analysis_id, action, group_id, member, target_id=None):
         """Commit an atomic edit only to the in-memory analysis draft."""

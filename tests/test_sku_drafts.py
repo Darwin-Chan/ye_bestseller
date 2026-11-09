@@ -337,10 +337,10 @@ class SkuDraftBrowserTests(unittest.TestCase):
         self.begin()
         expect(self.page.locator('#reviewPage')).to_be_visible()
         expect(self.page.locator('.sku-evidence-card')).to_have_count(1)
-        expect(self.page.locator('.sku-evidence-card')).to_contain_text('平台 SKU：s')
+        expect(self.page.locator('.sku-evidence-card')).to_contain_text('SKU 编号：s')
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('原始 SKU #A#')
-        expect(self.page.locator('.sku-evidence-card')).to_contain_text('区间销量：20')
-        expect(self.page.locator('.sku-evidence-card')).to_contain_text('匹配 SKU 名称：空')
+        expect(self.page.locator('.sku-evidence-card')).not_to_contain_text('区间销量')
+        expect(self.page.locator('.sku-evidence-card')).not_to_contain_text('匹配 SKU 名称')
         expect(self.page.locator('#runMatching')).to_be_disabled()
         expect(self.page.locator('#saveAndView')).to_be_disabled()
         self.page.locator('#saveDraft').click()
@@ -350,7 +350,7 @@ class SkuDraftBrowserTests(unittest.TestCase):
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('原始 SKU #A#')
         expect(self.page.locator('#results')).to_be_hidden()
 
-    def test_single_sku_main_image_has_no_non_sku_limitation_label(self):
+    def test_single_sku_main_image_is_explicitly_a_product_fallback(self):
         from playwright.sync_api import expect
         self.observe('2026-09-14', [dict(sku_id='single', sku_name='单规格', sku_stock=80)],
                      title='单规格主图', offer='single', image=product_picture('red'))
@@ -359,7 +359,7 @@ class SkuDraftBrowserTests(unittest.TestCase):
         expect(button).to_have_count(1)
         button.click()
         card=self.page.locator('[data-sku="single"]')
-        expect(card).to_contain_text('单 SKU：是')
+        expect(card).to_contain_text('商品主图代填，非 SKU 专图')
         expect(card).not_to_contain_text('同次商品主图，非 SKU 专属图')
 
     def test_sku_paging_selection_and_http_restart_restore_frozen_evidence(self):
@@ -389,6 +389,64 @@ class SkuDraftBrowserTests(unittest.TestCase):
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('规格21')
         expect(self.page.locator('.sku-evidence-card img')).to_be_visible()
 
+    def test_sku_status_tabs_filter_groups_and_bound_summary_image(self):
+        from playwright.sync_api import expect
+
+        for day, stock in [('2026-09-07', 100), ('2026-09-14', 80)]:
+            self.observe(
+                day,
+                [dict(sku_id='blue', sku_name='蓝色规格', sku_stock=stock)],
+                title='蓝色商品',
+                offer='22',
+                image=product_picture('red'),
+            )
+
+        self.begin()
+        tabs = self.page.locator('.review-tabs [data-tab]')
+        expect(tabs).to_have_count(3)
+        expect(tabs.nth(0)).to_contain_text('待确认')
+        expect(tabs.nth(1)).to_contain_text('已确认')
+        expect(tabs.nth(2)).to_contain_text('全部')
+        expect(tabs.nth(0)).to_have_attribute('aria-selected', 'true')
+        expect(tabs.nth(0).locator('.tab-count')).to_have_text('2')
+        expect(tabs.nth(1).locator('.tab-count')).to_have_text('0')
+        expect(tabs.nth(2).locator('.tab-count')).to_have_text('2')
+        expect(self.page.locator('#products [data-sku-group]')).to_have_count(2)
+
+        blue = self.page.locator('#products [data-sku-group]').filter(has_text='蓝色商品')
+        blue.click()
+        expect(self.page.locator('#groupDetail .sku-group-summary')).to_have_count(0)
+        representative = blue.locator('img').bounding_box()
+        self.assertIsNotNone(representative)
+        self.assertLessEqual(representative['width'], 80.5)
+        self.assertLessEqual(representative['height'], 80.5)
+        member_image = self.page.locator('#groupDetail .sku-evidence-card img').bounding_box()
+        self.assertIsNotNone(member_image)
+        self.assertAlmostEqual(100, member_image['width'], delta=1)
+        self.assertAlmostEqual(100, member_image['height'], delta=1)
+
+        self.page.locator('#groupDetail').get_by_role('button', name='确认当前分组', exact=True).click()
+        expect(tabs.nth(0).locator('.tab-count')).to_have_text('1')
+        expect(tabs.nth(1).locator('.tab-count')).to_have_text('1')
+
+        tabs.nth(1).click()
+        expect(self.page.locator('#products [data-sku-group]')).to_have_count(1)
+        expect(self.page.locator('#products [data-sku-group]')).to_contain_text('蓝色商品')
+        self.page.locator('#skuQuery').fill('原始 SKU #A#')
+        expect(self.page.locator('#products [data-sku-group]')).to_have_count(0)
+        expect(self.page.locator('#groupDetail')).to_contain_text('暂无符合条件的 SKU 分组')
+
+        self.page.locator('#skuQuery').fill('')
+        tabs.nth(2).click()
+        expect(self.page.locator('#products [data-sku-group]')).to_have_count(2)
+        expect(tabs.nth(2).locator('.tab-count')).to_have_text('2')
+
+        tabs.nth(1).click()
+        self.page.locator('#groupDetail').get_by_role('button', name='撤回确认', exact=True).click()
+        expect(tabs.nth(1).locator('.tab-count')).to_have_text('0')
+        tabs.nth(0).click()
+        expect(tabs.nth(0).locator('.tab-count')).to_have_text('2')
+        expect(self.page.locator('#products [data-sku-group]')).to_have_count(2)
     def test_saved_legacy_confirmed_groups_are_readable_but_mutations_are_disabled(self):
         from playwright.sync_api import expect
         legacy=AnalysisService(AnalysisConfig(self.path,member_kind='product'),running=lambda:False)
@@ -409,4 +467,4 @@ class SkuDraftBrowserTests(unittest.TestCase):
         self.begin()
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('历史观测完整性无法证明')
         expect(self.page.locator('.sku-evidence-card')).to_contain_text('当次缺图')
-        expect(self.page.locator('.sku-evidence-card')).to_contain_text('单 SKU：无法证明')
+        expect(self.page.locator('.sku-evidence-card')).not_to_contain_text('单 SKU：')

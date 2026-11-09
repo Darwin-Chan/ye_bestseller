@@ -3,6 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 import test_sku_matching as fixtures
+from sku_confirmation_helpers import seed_legacy_exclusion
 from helpers import product_picture
 from bestseller_monitor.matching import request_json as real_request_json
 
@@ -220,20 +221,19 @@ class SkuRecommendationTests(unittest.TestCase):
         self.assertEqual(target, self.group_for(again, b)["id"])
         self.assertEqual(1, len(self.recommend_calls))
 
-    def test_exclude_first_automatic_member_is_separately_addressable_after_restore(self):
+    def test_legacy_excluded_first_member_is_separately_addressable_after_restore(self):
         a = self.seed("#A#", image=product_picture("red"))
         c = self.seed("#A#", shop="C01", image=product_picture("blue"))
         first = self.analyze()
-        original = self.group_for(first, a)["id"]
-        excluded = self.service.edit_group(first["id"], "exclude", original, a)
-        self.assertNotEqual(self.group_for(excluded, a)["id"], self.group_for(excluded, c)["id"])
-        self.service.save_draft(excluded["id"])
+        restored = seed_legacy_exclusion(self.service, first, a)
+        self.assertNotEqual(self.group_for(restored, a)["id"], self.group_for(restored, c)["id"])
+        self.assertFalse(self.group_for(restored, a)["confirmed"])
+        self.assertFalse(self.group_for(restored, a)["excluded_group"])
+        self.service.save_draft(restored["id"])
         again = self.analyze()
-        target = self.group_for(again, a)["id"]
-        self.assertTrue(self.group_for(again, a)["excluded_group"])
-        included = self.service.edit_group(again["id"], "undo_exclude", target, a)
-        self.assertFalse(self.group_for(included, a)["excluded_group"])
-        self.assertEqual(2, len(included["groups"]))
+        included = self.service.edit_skus(again["id"], "move", [a], self.group_for(again, c)["id"])
+        self.assertEqual(1, len(included["groups"]))
+        self.assertEqual(2, self.group_for(included, a)["sku_count"])
 
     def test_mixed_code_exception_is_local_to_candidate_group(self):
         a, b, c, first = self.split_anchors(mixed=True)
@@ -327,14 +327,14 @@ class SkuRecommendationTests(unittest.TestCase):
         self.assertEqual(2, len(self.recommend_calls))
         self.assertEqual("sku-candidate-recommendation-test-v2", self.recommend_calls[-1][0]["rule"])
 
-    def test_new_human_exclusion_prevents_cached_recommendation_application(self):
+    def test_new_human_move_prevents_cached_recommendation_application(self):
         a, b, c, _ = self.anchors()
         result = self.analyze()
-        edited = self.service.edit_group(result["id"], "exclude", self.group_for(result, b)["id"], b)
+        edited = self.service.edit_skus(result["id"], "move", [b], self.group_for(result, c)["id"])
         self.service.save_draft(edited["id"])
         again = self.analyze()
-        self.assertTrue(self.group_for(again, b)["excluded_group"])
-        self.assertEqual(1, self.group_for(again, b)["sku_count"])
+        self.assertFalse(self.group_for(again, b)["excluded_group"])
+        self.assertEqual(self.group_for(again, c)["id"], self.group_for(again, b)["id"])
         self.assertEqual("manual", self.evidence(again, b)["matching_state"])
         self.assertEqual(1, len(self.recommend_calls))
 
@@ -348,35 +348,36 @@ class SkuRecommendationTests(unittest.TestCase):
         self.assertNotEqual(self.group_for(again, a)["id"], self.group_for(again, b)["id"])
         self.assertEqual(1, len(self.recommend_calls))
 
-    def test_human_excluded_candidate_is_not_sent_to_model(self):
+    def test_legacy_excluded_candidate_returns_to_legal_model_candidates(self):
         a, b, c, first = self.anchors()
         d = self.seed("#D#", shop="D01", image=product_picture("purple"))
-        # Save an excluded candidate before the next public analysis.
+        # An old-machine exclusion must no longer remove a legal model candidate.
         self.recommend_result = dict(group_id=None, reason="无法确定")
         current = self.analyze()
-        current = self.service.edit_group(current["id"], "exclude", self.group_for(current, c)["id"], c)
+        current = seed_legacy_exclusion(self.service, current, c)
         self.service.save_draft(current["id"])
         self.recommend_calls.clear()
         result = self.analyze()
         self.assertEqual(1, len(self.recommend_calls))
         shops = {m["shop_key"] for g in self.recommend_calls[0][0]["candidates"] for m in g["members"]}
-        self.assertEqual({"A01", "D01"}, shops)
+        self.assertEqual({"A01", "C01", "D01"}, shops)
         self.assertNotEqual(self.group_for(result, b)["id"], self.group_for(result, c)["id"])
 
-    def test_manual_exclusion_during_recommendation_rejects_fresh_result(self):
+    def test_manual_move_during_recommendation_rejects_fresh_result(self):
         a, b, c, _ = self.anchors()
         self.recommend_result = dict(group_id=None, reason="无法确定")
         saved = self.analyze()
         self.service.save_draft(saved["id"])
         self.observe("2026-09-14", [dict(sku_id="s", sku_name="新图证据", sku_stock=90)], shop="B01", image=product_picture("purple"))
         def choose(context):
-            edited = self.service.edit_group(saved["id"], "exclude", self.group_for(saved, b)["id"], b)
+            edited = self.service.edit_skus(saved["id"], "move", [b], self.group_for(saved, c)["id"])
             self.service.save_draft(edited["id"])
             return dict(group_id=context["candidates"][0]["id"], reason="过时推荐不能生效")
         self.recommend_result = choose
         result = self.analyze()
-        self.assertTrue(self.group_for(result, b)["excluded_group"])
-        self.assertEqual(1, self.group_for(result, b)["sku_count"])
+        self.assertFalse(self.group_for(result, b)["excluded_group"])
+        self.assertTrue(self.group_for(result, b)["manual_membership"])
+        self.assertEqual(self.group_for(result, c)["id"], self.group_for(result, b)["id"])
         self.assertEqual("manual", self.evidence(result, b)["matching_state"])
 
     def test_nonexistent_target_is_not_uncertainty_or_valid_cache_entry(self):
@@ -510,13 +511,18 @@ class SkuRecommendationBrowserTests(unittest.TestCase):
         self.page.locator("#skuQuery").fill("B01")
         expect(card).to_contain_text("其他候选")
         self.retain("recommended-restored")
-        self.page.once("dialog", lambda dialog: dialog.accept(alternative))
-        card.get_by_role("button", name="移到其他组", exact=True).click()
+        card.get_by_role("checkbox").check()
+        self.page.get_by_role("button", name="移动所选 SKU", exact=True).click()
+        self.page.locator("#skuTargetQuery").fill(alternative)
+        self.page.locator(".target-choice").click()
+        self.page.locator("#skuOperationApply").click()
+        expect(self.page.locator("#skuOperationDialog")).not_to_be_visible()
         expect(self.page.locator("#groupDetail")).to_contain_text(alternative)
         expect(card).to_contain_text("人工归组")
         self.page.locator("#saveDraft").click()
         expect(self.page.locator("#saveStatus")).to_contain_text("已保存")
         self.page.reload()
+        self.page.wait_for_function("currentSnapshot !== null")
         self.page.locator("#skuQuery").fill("B01")
         expect(self.page.locator("#groupDetail")).to_contain_text(alternative)
         expect(card).to_contain_text("人工归组")
@@ -541,6 +547,7 @@ class SkuRecommendationBrowserTests(unittest.TestCase):
         self.page.locator("#saveDraft").click()
         expect(self.page.locator("#saveStatus")).to_contain_text("已保存")
         self.page.reload()
+        self.page.wait_for_function("currentSnapshot !== null")
         self.page.locator("#skuQuery").fill("B01")
         expect(card).to_contain_text("多个候选，无法确定归属")
         self.retain("uncertain-restored")

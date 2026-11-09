@@ -1,3 +1,4 @@
+from sku_confirmation_helpers import confirm_parents
 """Ticket 03 SKU ranking integration coverage at the public AnalysisService seam."""
 import os
 import shutil
@@ -88,6 +89,7 @@ class SkuRankingServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "待确认"):
             self.service.save_and_view(s["id"])
         s=self.service.confirm_groups(s["id"],[g["id"] for g in s["groups"]])
+        confirm_parents(self.service,s["id"])
         s=self.service.save_and_view(s["id"])
         self.assertFalse(s["dirty"])
         restored=AnalysisService(self.service.config, running=lambda: False).get(s["id"])
@@ -127,7 +129,9 @@ class SkuRankingServiceTests(unittest.TestCase):
         self.assertEqual("套装 · 单个装",a["display_name"])
         self.assertEqual("sku",z["image_source"])
         self.assertTrue(z["image_data"].startswith("data:image/png;base64,"))
-        self.service.confirm_groups(s["id"],[g["id"]]);self.service.save_and_view(s["id"])
+        self.service.confirm_groups(s["id"],[g["id"]])
+        confirm_parents(self.service,s["id"])
+        self.service.save_and_view(s["id"])
         for _ in range(2):
             restored=AnalysisService(self.service.config,running=lambda:False).get(s["id"])
             self.assertEqual(g["representative"],restored["groups"][0]["representative"])
@@ -159,6 +163,7 @@ class SkuRankingServiceTests(unittest.TestCase):
                 sku_stock=stock, observation_complete=True)])
         snapshot = self.merge_all(self.service.start("2026-09-07", "2026-09-14"))
         self.service.confirm_groups(snapshot["id"], [snapshot["groups"][0]["id"]])
+        confirm_parents(self.service,snapshot["id"])
         snapshot = self.service.save_and_view(snapshot["id"])
         # Public store fixture emulates the earlier locally saved SKU format.
         for member in snapshot["members"]:
@@ -213,7 +218,9 @@ class SkuRankingBrowserTests(unittest.TestCase):
             for day,stock in [("2026-09-07",100),("2026-09-14",100-offer)]:
                 self.observe(day,[dict(sku_id="s",sku_name="原始",sku_stock=stock,observation_complete=True)],offer=str(offer),title=f"商品{offer}")
         s=self.service.start("2026-09-07","2026-09-14")
-        self.service.confirm_groups(s["id"],[g["id"] for g in s["groups"]]);s=self.service.save_and_view(s["id"])
+        self.service.confirm_groups(s["id"],[g["id"] for g in s["groups"]])
+        confirm_parents(self.service,s["id"])
+        s=self.service.save_and_view(s["id"])
         self.open_snapshot(s)
         expect(self.page.locator("#results")).to_be_visible()
         expect(self.page.locator("#ranking > details")).to_have_count(20)
@@ -244,6 +251,9 @@ class SkuRankingBrowserTests(unittest.TestCase):
         self.retain("pagination",report,offline)
         self.page.locator("#backToReview").click()
         expect(self.page.locator("#reviewPage")).to_be_visible()
+        self.page.wait_for_function('currentSnapshot !== null')
+        confirm_parents(self.service,self.page.evaluate('currentSnapshot.id'))
+        self.page.reload()
         self.page.locator("#saveAndView").click()
         expect(self.page.locator("#rankPageInfo")).to_contain_text("第 1 / 2 屏")
 
@@ -261,10 +271,13 @@ class SkuRankingBrowserTests(unittest.TestCase):
         s=self.service.edit_group(s["id"],"move",self.group_for(s,z)["id"],z,self.group_for(s,a)["id"])
         group=self.group_for(s,a)
         self.open_snapshot(s)
-        expect(self.page.locator("#groupDetail .sku-group-summary")).to_contain_text("套装 · 单个装")
-        expect(self.page.locator("#groupDetail .sku-group-summary")).to_contain_text("当次缺图")
-        expect(self.page.locator("#groupDetail .sku-group-summary img")).to_have_count(0)
+        expect(self.page.locator("#groupDetail h3")).to_contain_text("套装 · 单个装")
+        expect(self.page.locator("#groupDetail [data-sku='a']")).to_contain_text("当次缺图")
+        expect(self.page.locator("#groupDetail [data-sku='a'] img")).to_have_count(0)
         self.service.confirm_groups(s["id"],[g["id"] for g in s["groups"]])
+        self.page.reload()
+        self.page.wait_for_function('currentSnapshot !== null')
+        confirm_parents(self.service,self.page.evaluate('currentSnapshot.id'))
         self.page.reload()
         self.page.locator("#saveAndView").click()
         row=self.page.locator(f'#ranking > details[data-group="{group["id"]}"]')
@@ -275,8 +288,8 @@ class SkuRankingBrowserTests(unittest.TestCase):
         expect(zrow.locator("img")).to_have_count(1)
         expect(zrow).to_contain_text("SKU 专图")
         second=self.page.locator("#ranking > details").nth(1)
-        expect(second.locator("summary").first).to_contain_text("SKU 专图")
-        expect(second.locator("summary").first).not_to_contain_text("同次商品主图代填")
+        expect(second.locator("summary").first).to_contain_text("同次商品主图代填")
+        expect(second.locator("summary").first).not_to_contain_text("SKU 专图")
         expect(second.locator("summary").first).not_to_contain_text("原始名称")
         self.page.context.route("https://offer.test/**",lambda route:route.fulfill(status=200,body="source"))
         with self.page.expect_popup() as popup:
@@ -295,8 +308,8 @@ class SkuRankingBrowserTests(unittest.TestCase):
         offline_row.locator("summary").first.click()
         expect(offline_row.locator('[data-sku-id="z"] img')).to_have_count(1)
         self.assertEqual(zrow.locator("img").get_attribute("src"),offline_row.locator('[data-sku-id="z"] img').get_attribute("src"))
-        expect(offline.locator(".rank").nth(1).locator("summary").first).to_contain_text("SKU 专图")
-        expect(offline.locator(".rank").nth(1).locator("summary").first).not_to_contain_text("同次商品主图代填")
+        expect(offline.locator(".rank").nth(1).locator("summary").first).to_contain_text("同次商品主图代填")
+        expect(offline.locator(".rank").nth(1).locator("summary").first).not_to_contain_text("SKU 专图")
         self.assertEqual("https://offer.test/11",offline_row.locator("summary").first.locator("a").get_attribute("href"))
         self.retain("images",report,offline)
 
@@ -306,12 +319,15 @@ class SkuRankingBrowserTests(unittest.TestCase):
         g=self.group_for(s,a)
         self.page.goto(f"http://127.0.0.1:{self.server.server_port}/#analysis="+s["id"])
         self.page.reload()
-        expect(self.page.locator("#products [data-sku-group]").first).to_contain_text("乙")
-        expect(self.page.locator("#groupDetail .sku-group-summary")).to_contain_text("组销量 14")
-        self.assertEqual("https://offer.test/22",self.page.locator("#groupDetail .sku-group-summary a").get_attribute("href"))
+        expect(self.page.locator("#products [data-sku-group]").first).to_contain_text("甲")
+        expect(self.page.locator("#groupDetail")).not_to_contain_text("组销量")
+        self.assertEqual("https://offer.test/22",self.page.locator("#groupDetail [data-sku='b'] a").first.get_attribute("href"))
         self.page.locator("#groupDetail").get_by_role("button",name="确认当前分组",exact=True).click()
-        self.page.locator("#products [data-sku-group]").nth(1).click()
+        self.page.locator("#products [data-sku-group]").first.click()
         self.page.locator("#groupDetail").get_by_role("button",name="确认当前分组",exact=True).click()
+        self.page.wait_for_function('currentSnapshot !== null')
+        confirm_parents(self.service,self.page.evaluate('currentSnapshot.id'))
+        self.page.reload()
         self.page.locator("#saveAndView").click()
         expect(self.page.locator("#results")).to_be_visible()
         row=self.page.locator(f'#ranking > details[data-group="{g["id"]}"]')

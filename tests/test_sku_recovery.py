@@ -161,14 +161,14 @@ class SkuRecoveryTests(unittest.TestCase):
         b = self.seed("无码", shop="B01", image=product_picture("green"))
         self.result = dict(same=False, confidence=.95, reason="不同主体")
         first = self.analyze()
-        self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        self.service.edit_skus(first["id"], "split", [b])
         self.service.save_draft(first["id"])
         config = self.service.config
         self.service = AnalysisService(replace(config, matching=None), running=lambda: False)
         d = self.seed("无编码新成员", shop="D01", image=product_picture("purple"))
         result = self.analyze()
         self.assertEqual(self.group_for(result, a)["id"], self.group_for(result, c)["id"])
-        self.assertTrue(self.group_for(result, b)["excluded_group"])
+        self.assertTrue(self.group_for(result, b)["manual_membership"])
         self.assertIn("needs_config", {t["state"] for t in result["model_tasks"].values()})
         before = len(self.calls)
         self.service.save_draft(result["id"])
@@ -176,7 +176,7 @@ class SkuRecoveryTests(unittest.TestCase):
         self.service.get(result["id"])
         final = self.service.retry_matching(result["id"])
         self.assertGreater(len(self.calls), before)
-        self.assertTrue(self.group_for(final, b)["excluded_group"])
+        self.assertTrue(self.group_for(final, b)["manual_membership"])
         self.assertEqual(0, final["matching"]["retryable"])
 
 
@@ -257,7 +257,7 @@ class SkuRecoveryTests(unittest.TestCase):
         self.assertEqual(self.group_for(final, a)["id"], self.group_for(final, b)["id"])
 
 
-    def test_failed_pair_retry_honors_exclusion_binding_and_remove_boundaries(self):
+    def test_failed_pair_retry_honors_split_binding_and_remove_boundaries(self):
         a = self.seed("#A#", image=product_picture("red"))
         b = self.seed("无码", shop="B01", image=product_picture("blue"))
         c = self.seed("#C#", shop="C01", image=product_picture("green"))
@@ -266,10 +266,10 @@ class SkuRecoveryTests(unittest.TestCase):
         self.result = fail
         first = self.analyze()
         self.assertEqual(2, len(self.calls))
-        excluded = self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        split = self.service.edit_skus(first["id"], "split", [b])
         final = self.service.retry_matching(first["id"])
-        self.assertTrue(self.group_for(final, b)["excluded_group"])
-        self.assertEqual(2, len(self.calls))
+        self.assertTrue(self.group_for(final, b)["manual_membership"])
+        self.assertEqual(4, len(self.calls), "拆分只保护人工组界，不再禁止与其他自动候选比较")
         final = self.service.edit_group(first["id"], "move", self.group_for(final, b)["id"], b, self.group_for(final, a)["id"])
         self.result = dict(same=True, confidence=.95, reason="恢复")
         final = self.service.retry_matching(first["id"])
@@ -317,18 +317,18 @@ class SkuRecoveryTests(unittest.TestCase):
             self.service.retry_matching(first["id"])
         self.assertEqual(8, len(self.recommend_calls))
 
-    def test_failed_recommendation_retry_honors_exclude_bind_and_remove(self):
+    def test_failed_recommendation_retry_honors_split_bind_and_remove(self):
         a, b, c, d, _ = self.split_code_anchors()
         def fail(context):
             raise ModelFailure("模型不可用")
         self.recommend_result = fail
         first = self.analyze()
         self.assertEqual(2, first["matching"]["reasons"]["model_unavailable"])
-        excluded = self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        split = self.service.edit_skus(first["id"], "split", [b])
         self.recommend_result = lambda context: dict(group_id=None, reason="不能唯一推荐")
         final = self.service.retry_matching(first["id"])
         self.assertEqual(3, len(self.recommend_calls))
-        self.assertTrue(self.group_for(final, b)["excluded_group"])
+        self.assertTrue(self.group_for(final, b)["manual_membership"])
         bound = self.service.edit_group(first["id"], "move", self.group_for(final, b)["id"], b, self.group_for(final, a)["id"])
         final = self.service.retry_matching(first["id"])
         self.assertEqual(self.group_for(final, a)["id"], self.group_for(final, b)["id"])
@@ -458,14 +458,14 @@ class SkuRecoveryTests(unittest.TestCase):
         actor.get(first["id"])
         def manual(context):
             saved = actor.get(first["id"])
-            if not self.group_for(saved, b).get("excluded_group"):
-                actor.edit_group(first["id"], "exclude", self.group_for(saved, b)["id"], b)
+            if not self.group_for(saved, b).get("manual_membership"):
+                actor.edit_skus(first["id"], "split", [b])
                 actor.save_draft(first["id"])
-            return dict(group_id=context["candidates"][0]["id"], reason="不能覆盖人工排除")
+            return dict(group_id=context["candidates"][0]["id"], reason="不能覆盖人工拆分")
         self.recommend_result = manual
         final = self.service.retry_matching(first["id"])
-        self.assertTrue(self.group_for(final, b)["excluded_group"])
-        self.assertEqual("人工排除", self.evidence(final, b)["grouping_basis"])
+        self.assertTrue(self.group_for(final, b)["manual_membership"])
+        self.assertEqual("人工归组", self.evidence(final, b)["grouping_basis"])
 
 class SkuRecoveryBrowserTests(unittest.TestCase):
     setUp = fixtures.SkuRecommendationBrowserTests.setUp
@@ -516,7 +516,7 @@ class SkuRecoveryBrowserTests(unittest.TestCase):
         self.assertEqual(3, len(self.calls))
         self.page.locator("#skuQuery").fill("B01")
         expect(self.page.locator(".group-status")).to_have_text("待确认")
-        expect(self.page.locator(".sku-evidence-card").filter(has_text="原始 SKU 名称：无码")).to_contain_text("复用有效判断")
+        expect(self.page.locator(".sku-evidence-card").filter(has_text="无码")).to_contain_text("复用有效判断")
         self.retain("pair-retry-legal-pending")
 
 
@@ -589,7 +589,7 @@ class SkuRecoveryBrowserTests(unittest.TestCase):
         self.begin()
         expect(self.page.locator("#matchingStatus")).to_contain_text("调用失败")
         self.page.locator("#skuQuery").fill("B01")
-        expect(self.page.locator(".sku-evidence-card").filter(has_text="原始 SKU 名称：无码")).to_contain_text("杯口与底座证据更完整")
+        expect(self.page.locator(".sku-evidence-card").filter(has_text="无码")).to_contain_text("杯口与底座证据更完整")
         self.assertEqual(1, len(self.recommend_calls))
         self.retain("historical-recommendation-new-failure")
 

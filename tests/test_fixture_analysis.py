@@ -41,6 +41,22 @@ class FixtureAnalysisTests(unittest.TestCase):
         self.assertTrue(any(not member["page_observation_missing"] and member["page_observation"]
                             for member in snapshot["members"]))
 
+    def test_two_level_edits_are_in_memory_and_share_atomic_rules(self):
+        snapshot = self.service.start("2026-10-24", "2026-10-25")
+        aid = snapshot["id"]
+        group = snapshot["groups"][0]
+        ref = group["members"][0]
+        edited = self.service.edit_skus(aid, "split", [ref])
+        child = next(g for g in edited["groups"] if ref in g["members"])
+        self.assertFalse(child["confirmed"])
+        self.assertIsNone(child["parent_id"])
+        parented = self.service.edit_parent_groups(aid, "create", [child["id"]])
+        self.assertEqual([child["id"]], parented["parent_groups"][0]["children"])
+        with self.assertRaises(ValueError):
+            self.service.edit_skus(aid, "move", [ref], "missing-target")
+        self.assertEqual(parented, self.service.get(aid))
+        self.assertEqual(600, sum(len(g["members"]) for g in parented["groups"]))
+
     def test_writes_are_forbidden(self):
         snapshot = self.service.start("2026-10-24", "2026-10-25")
         for method, args in ((self.service.save_draft, (snapshot["id"],)),

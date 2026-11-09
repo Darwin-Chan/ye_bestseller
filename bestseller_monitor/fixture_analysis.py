@@ -349,6 +349,22 @@ class FixtureAnalysisService:
                 by_id[key].update({field: copy.deepcopy(source.get(field)) for field in
                                    ("matching_state", "matching_note", "grouping_basis", "candidate_groups", "model_work")})
 
+    def _edit_confirmation(self, analysis_id, operation, *args):
+        with self._lock:
+            snapshot = copy.deepcopy(self._snapshot(analysis_id))
+            operation(snapshot, *args)
+            self._refresh(snapshot)
+            self._snapshots[analysis_id] = snapshot
+            return copy.deepcopy(snapshot)
+
+    def edit_skus(self, analysis_id, action, members, target_id=None):
+        from .sku_confirmation import edit_skus
+        return self._edit_confirmation(analysis_id, edit_skus, action, members, target_id)
+
+    def edit_parent_groups(self, analysis_id, action, group_ids, target_id=None):
+        from .sku_confirmation import edit_parents
+        return self._edit_confirmation(analysis_id, edit_parents, action, group_ids, target_id)
+
     def edit_group(self, analysis_id, action, group_id, member, target_id=None):
         with self._lock:
             snapshot = copy.deepcopy(self._snapshot(analysis_id))

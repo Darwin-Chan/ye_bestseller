@@ -1,3 +1,4 @@
+from bestseller_monitor.sku_grouping import identity
 """Ticket 02 SKU grouping integration coverage at the public AnalysisService seam."""
 import tempfile
 import unittest
@@ -98,64 +99,45 @@ class SkuGroupingServiceTests(unittest.TestCase):
         self.assertTrue(self.group_for(restored, red)["confirmed"])
         self.assertEqual(2, self.group_for(restored, red)["sku_count"])
 
-    def test_exclusion_replays_across_evidence_change_and_rejoin_is_explicit(self):
-        initial = [
-            {"sku_id": "red", "sku_name": "红", "sku_stock": 100},
-            {"sku_id": "blue", "sku_name": "蓝", "sku_stock": 80},
-        ]
-        self.observe("2026-09-07", initial)
-        self.observe("2026-09-14", initial)
-        snapshot = self.service.start("2026-09-07", "2026-09-14")
-        red = self.member("A01", "11", "red")
-        blue = self.member("A01", "11", "blue")
-        red_group = self.group_for(snapshot, red)
-        blue_group = self.group_for(snapshot, blue)
-        merged = self.service.edit_group(snapshot["id"], "move", blue_group["id"], blue, red_group["id"])
-        merged_group = self.group_for(merged, red)
-        excluded = self.service.edit_group(snapshot["id"], "exclude", merged_group["id"], blue)
-        excluded_group = self.group_for(excluded, blue)
-        self.assertTrue(excluded_group["excluded_group"])
-        self.assertEqual(1, self.group_for(excluded, red)["sku_count"])
-        self.service.save_draft(snapshot["id"])
+    def test_legacy_exclusion_restores_across_evidence_change_and_move_is_explicit(self):
+        from sku_confirmation_helpers import seed_legacy_exclusion
+        rows=[dict(sku_id="red",sku_name="红",sku_stock=100),dict(sku_id="blue",sku_name="蓝",sku_stock=80)]
+        for day in ("2026-09-07","2026-09-14"):self.observe(day,rows)
+        draft=self.service.start("2026-09-07","2026-09-14")
+        red=self.member("A01","11","red");blue=self.member("A01","11","blue")
+        draft=self.service.edit_skus(draft["id"],"move",[blue],self.group_for(draft,red)["id"])
+        restored=seed_legacy_exclusion(self.service,draft,blue)
+        self.assertFalse(self.group_for(restored,blue)["excluded_group"])
+        self.assertFalse(self.group_for(restored,blue)["confirmed"])
+        self.assertEqual(1,restored["restored_exclusion_count"])
+        self.observe("2026-09-21",[dict(sku_id="red",sku_name="红色新名",sku_stock=90),
+                                   dict(sku_id="blue",sku_name="蓝色新名",sku_stock=70)])
+        replayed=self.service.start("2026-09-07","2026-09-21")
+        self.assertFalse(self.group_for(replayed,blue)["excluded_group"])
+        self.assertEqual("蓝色新名",next(m["raw_sku_name"] for m in replayed["members"] if m["sku_id"]=="blue"))
+        moved=self.service.edit_skus(replayed["id"],"move",[blue],self.group_for(replayed,red)["id"])
+        self.assertEqual(2,self.group_for(moved,red)["sku_count"])
+        self.assertFalse(moved["excluded"])
 
-        # The stable SKU identity is unchanged while names, images, and sales evidence change.
-        self.observe(
-            "2026-09-21",
-            [
-                {"sku_id": "red", "sku_name": "红色新名", "sku_stock": 90},
-                {"sku_id": "blue", "sku_name": "蓝色新名", "sku_stock": 70},
-            ],
-        )
-        replayed = self.service.start("2026-09-07", "2026-09-21")
-        replayed_blue = self.group_for(replayed, blue)
-        self.assertTrue(replayed_blue["excluded_group"])
-        self.assertEqual("蓝色新名", next(item["raw_sku_name"] for item in replayed["members"] if item["sku_id"] == "blue"))
-
-        rejoined = self.service.edit_group(replayed["id"], "rejoin", replayed_blue["id"], blue, self.group_for(replayed, red)["id"])
-        self.assertFalse(self.group_for(rejoined, blue)["excluded_group"])
-        self.assertEqual(2, self.group_for(rejoined, red)["sku_count"])
-        self.assertFalse(rejoined.get("excluded"))
-
-    def test_remove_clears_stale_exclusion_edges_for_the_removed_sku(self):
-        rows = [
-            {"sku_id": "red", "sku_name": "红", "sku_stock": 100},
-            {"sku_id": "blue", "sku_name": "蓝", "sku_stock": 80},
-        ]
-        self.observe("2026-09-07", rows)
-        self.observe("2026-09-14", rows)
-        snapshot = self.service.start("2026-09-07", "2026-09-14")
-        red = self.member("A01", "11", "red")
-        blue = self.member("A01", "11", "blue")
-        red_group = self.group_for(snapshot, red)
-        blue_group = self.group_for(snapshot, blue)
-        merged = self.service.edit_group(snapshot["id"], "move", blue_group["id"], blue, red_group["id"])
-        excluded = self.service.edit_group(snapshot["id"], "exclude", self.group_for(merged, red)["id"], blue)
-        self.assertTrue(excluded["excluded"])
-
-        removed = self.service.edit_group(snapshot["id"], "remove", self.group_for(excluded, blue)["id"], blue)
-
-        self.assertFalse(removed["excluded"])
-        self.assertFalse(self.group_for(removed, blue)["excluded_group"])
+    def test_legacy_exclusion_edges_restore_without_removing_other_manual_splits(self):
+        from sku_confirmation_helpers import seed_legacy_exclusion
+        rows=[dict(sku_id="red",sku_name="红",sku_stock=100),dict(sku_id="blue",sku_name="蓝",sku_stock=80),
+              dict(sku_id="green",sku_name="绿",sku_stock=70)]
+        for day in ("2026-09-07","2026-09-14"):self.observe(day,rows)
+        draft=self.service.start("2026-09-07","2026-09-14")
+        red=self.member("A01","11","red");blue=self.member("A01","11","blue");green=self.member("A01","11","green")
+        draft=self.service.edit_skus(draft["id"],"move",[blue],self.group_for(draft,red)["id"])
+        draft["excluded"]=[[identity(red),identity(green)]]
+        # Fixture includes both an old manual exclusion edge and an unrelated split edge.
+        old=seed_legacy_exclusion(self.service,draft,blue,reopen=False)
+        old["excluded"].append(sorted([identity(red),identity(green)]))
+        self.service.store.write_sku(old)
+        self.service.discard(old["id"])
+        restored=self.service.get(old["id"])
+        self.assertEqual([sorted([identity(red),identity(green)])],restored["excluded"])
+        self.assertFalse(self.group_for(restored,blue)["excluded_group"])
+        split=self.service.edit_skus(old["id"],"split",[blue])
+        self.assertEqual(restored["excluded"],split["excluded"])
 
     def test_new_member_returns_saved_group_to_pending_confirmation(self):
         initial = [

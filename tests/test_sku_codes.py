@@ -1,3 +1,4 @@
+from sku_confirmation_helpers import confirm_parents
 """Ticket 04 acceptance through real observations and public analysis operations."""
 import unittest
 from unittest.mock import patch
@@ -206,21 +207,21 @@ class MerchantCodeTests(unittest.TestCase):
         self.assertNotEqual(self.group_for(result, a)["id"], self.group_for(result, b)["id"])
         self.assertEqual(2, len(result["groups"]))
 
-    def test_exclusion_wins_over_same_code_after_evidence_change_and_restart(self):
+    def test_manual_split_wins_over_same_code_after_evidence_change_and_restart(self):
         a = self.seed("红 #A#")
         b = self.seed("蓝 #A#", shop="B01")
         first = self.service.start("2026-09-07", "2026-09-14")
-        first = self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        first = self.service.edit_skus(first["id"], "split", [b])
         self.service.save_draft(first["id"])
         self.observe("2026-09-21", [dict(sku_id="s", sku_name="新蓝 #A#", sku_stock=80)], shop="B01")
         result = self.service.start("2026-09-07", "2026-09-21")
-        self.assertTrue(self.group_for(result, b)["excluded_group"])
+        self.assertTrue(self.group_for(result, b)["manual_membership"])
         self.assertNotEqual(self.group_for(result, a)["id"], self.group_for(result, b)["id"])
         self.service.save_draft(result["id"])
         from bestseller_monitor.analysis import AnalysisService
         restart = AnalysisService(self.service.config, running=lambda: False)
         replay = restart.start("2026-09-07", "2026-09-21")
-        self.assertTrue(self.group_for(replay, b)["excluded_group"])
+        self.assertTrue(self.group_for(replay, b)["manual_membership"])
 
     def test_picture_and_product_name_changes_require_confirmation(self):
         from helpers import product_picture
@@ -265,11 +266,11 @@ class MerchantCodeTests(unittest.TestCase):
         self.assertEqual(1, len(result["groups"]))
         self.assertEqual(2, result["groups"][0]["sku_count"])
 
-    def test_exclusion_survives_analysis_interval_where_sku_is_absent(self):
+    def test_manual_split_survives_analysis_interval_where_sku_is_absent(self):
         a = self.seed("红 #A#")
         b = self.seed("蓝 #A#", shop="B01", offer="22")
         first = self.service.start("2026-09-07", "2026-09-14")
-        first = self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        first = self.service.edit_skus(first["id"], "split", [b])
         self.service.save_draft(first["id"])
         self.observe("2026-09-21", [dict(sku_id="s", sku_name="红 #A#", sku_stock=80)])
         absent = self.service.start("2026-09-15", "2026-09-21")
@@ -277,7 +278,7 @@ class MerchantCodeTests(unittest.TestCase):
         self.service.save_draft(absent["id"])
         self.observe("2026-09-28", [dict(sku_id="s", sku_name="蓝改名 #A#", sku_stock=80)], shop="B01", offer="22")
         returned = self.service.start("2026-09-07", "2026-09-28")
-        self.assertTrue(self.group_for(returned, b)["excluded_group"])
+        self.assertTrue(self.group_for(returned, b)["manual_membership"])
         self.assertNotEqual(self.group_for(returned, a)["id"], self.group_for(returned, b)["id"])
 
     def test_pre_ticket04_saved_sku_result_restores_codes_without_live_inventory(self):
@@ -285,6 +286,7 @@ class MerchantCodeTests(unittest.TestCase):
         self.seed("红 # a #")
         result = self.service.start("2026-09-07", "2026-09-14")
         self.service.confirm_groups(result["id"], [result["groups"][0]["id"]])
+        confirm_parents(self.service,result["id"])
         result = self.service.save_and_view(result["id"])
         # Public storage fixture: prior ticket's frozen SKU result, not product cache.
         for member in result["members"]:
@@ -348,7 +350,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
             self.observe(day, [dict(sku_id="blue", sku_name="蓝规格 # ab-1 #", sku_stock=stock)], title="蓝色商品", offer="22")
             self.observe(day, [dict(sku_id="amb", sku_name="#Q# #Z#", sku_stock=stock)], offer="33")
         self.begin()
-        expect(self.page.locator("#skuQuery")).to_have_attribute("placeholder", "商品名称、SKU 名称、商家编码、商品编号、平台 SKU 编号或同款分组编号")
+        expect(self.page.locator("#skuQuery")).to_have_attribute("placeholder", "子层 / 母层编号和名称、SKU、商家编码、店铺或商品")
         self.page.locator("#skuQuery").fill("AB-1")
         expect(self.page.locator("#products [data-sku-group]")).to_have_count(1)
         target = self.page.locator("#products [data-sku-group]").get_attribute("data-sku-group")
@@ -363,7 +365,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         expect(self.page.locator(".sku-evidence-card")).to_contain_text("Q、Z")
         expect(self.page.locator(".sku-evidence-card")).to_contain_text("缺少图片证据")
         self.retain("ambiguous-code")
-        self.page.get_by_role("button", name="添加 SKU", exact=True).click()
+        self.page.get_by_role("button", name="搜索添加 SKU", exact=True).click()
         for query in ["ab-1", target]:
             self.page.locator("#addQuery").fill(query)
             expect(self.page.locator("#addResults .search-item")).to_have_count(1)
@@ -380,7 +382,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         self.open_snapshot(added)
         expect(self.page.locator(".group-status")).to_have_text("待确认")
         expect(self.page.locator('[data-sku="new"]')).to_contain_text("新增 SKU")
-        expect(self.page.locator('[data-sku="new"]')).to_contain_text("同码依据：A")
+        expect(self.page.locator('[data-sku="new"]')).to_contain_text("商家编码：A")
         self.retain("automatic-addition")
         self.page.get_by_role("button", name="确认当前分组", exact=True).click()
         self.page.locator("#saveDraft").click()
@@ -411,6 +413,9 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         # the other SKU from the same product to this group's sales or curves.
         for g in result["groups"]:
             self.service.confirm_groups(result["id"], [g["id"]])
+        self.page.reload()
+        self.page.wait_for_function('currentSnapshot !== null')
+        confirm_parents(self.service,self.page.evaluate('currentSnapshot.id'))
         self.page.reload()
         self.page.locator("#saveAndView").click()
         expect(self.page.locator("#results")).to_be_visible()
@@ -453,7 +458,7 @@ class MerchantCodeBrowserTests(unittest.TestCase):
         self.page.locator("#skuQuery").fill("candidate")
         expect(self.page.locator("#products [data-sku-group]")).to_have_count(1)
         expect(self.page.locator(".sku-evidence-card")).to_contain_text("暂时独立（待候选比较）")
-        expect(self.page.locator(".sku-evidence-card")).to_contain_text("候选组")
+        expect(self.page.locator(".sku-evidence-card")).to_contain_text("其他疑似归组")
         expect(self.page.locator(".sku-evidence-card")).not_to_contain_text("同码归组")
-        expect(self.page.locator("#groupDetail .sku-group-summary")).to_contain_text("暂时独立（待候选比较）")
+        expect(self.page.locator("#groupDetail")).to_contain_text("暂时独立（待候选比较）")
         self.retain("pending-candidates")

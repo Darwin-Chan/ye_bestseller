@@ -6,7 +6,7 @@
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-size:14px;line-height:1.7;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}header{display:flex;align-items:baseline;gap:12px;padding:22px max(24px,calc((100vw - 1120px)/2))}header h1{margin:0;font-size:20px}header span{color:var(--mut);font-size:13px}main{max-width:1168px;margin:26px auto;padding:0 24px}.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:24px;margin:16px 0}.dates{display:grid;grid-template-columns:1fr 1fr;gap:28px}input,button{font:inherit;border:1px solid var(--line);border-radius:5px;padding:8px 12px}button{cursor:pointer;background:white;color:var(--txt)}button.primary{background:var(--pri);color:white}button:disabled{opacity:.5;cursor:wait}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}th{color:var(--mut)}.muted{color:var(--mut)}.error{color:var(--red);background:#fee2e2;padding:14px;border-radius:6px}.bar{display:flex;align-items:center;justify-content:space-between;gap:14px}details{margin:12px 0}dialog{border:0;border-radius:10px;max-width:580px;padding:26px}dialog::backdrop{background:rgba(15,23,42,.35)}dialog button{float:right;margin-top:12px}[hidden]{display:none!important}@media(max-width:700px){.dates{grid-template-columns:1fr}.bar{flex-wrap:wrap}}
 
 .review-layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:20px;margin-top:20px}.group-choice{display:block;width:100%;text-align:left;margin:0 0 8px;padding:14px}.group-choice[aria-pressed=true]{border:2px solid var(--pri);background:#eef2f7}.group-choice small{display:block}.matching-member{display:grid;grid-template-columns:130px minmax(0,1fr) 48px;gap:16px;border-top:1px solid var(--line);padding:20px 0}.matching-member h4{margin:0 0 6px;font-size:16px}.matching-member p{margin:6px 0}.matching-tags span{display:block;font-size:12px;background:#f1f4f9;border-radius:4px;padding:2px 6px;margin-top:5px}.member-info aside{border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-top:10px}.member-info aside.change{border-color:#fde68a}.remove-member{width:46px;height:58px;align-self:start;padding:9px}.remove-member svg{width:25px;height:28px}.group-actions{display:flex;gap:8px;flex-shrink:0}#groupDetail{margin:0;min-width:0}#groupDetail h3{margin:0}.member-info{min-width:0;overflow-wrap:anywhere}.member-info details{overflow:auto}.modal{width:min(850px,94vw);max-width:850px;max-height:90vh;padding:22px}.modal button{float:none;margin-top:0}.modal-body{max-height:50vh;overflow:auto;overscroll-behavior:contain}.modal-footer{border-top:1px solid var(--line);padding-top:14px;margin-top:12px}.modal-actions{display:flex;align-items:center;gap:10px}.modal-actions .spacer{flex:1}.candidate{background:#f8fafc;padding:12px;margin:10px 0;border:1px solid var(--line);border-radius:6px}.candidate summary{cursor:pointer}.candidate .matching-member{grid-template-columns:120px minmax(0,1fr);padding:12px 0}.compare-current .matching-member{grid-template-columns:120px minmax(0,1fr);padding:10px 0;border:0}#candidateStatus{color:var(--mut);margin:0 0 10px}#candidateStatus.selected{color:var(--pri)}#candidateStatus small{display:block;color:var(--mut)}.search-item{display:flex;gap:14px;align-items:center;border-bottom:1px solid var(--line);padding:12px}.search-item .member-info{flex:1}#removeDialog p{white-space:pre-line}#imageViewer{z-index:5}@media(max-width:800px){.review-layout{grid-template-columns:1fr}.matching-member{grid-template-columns:110px minmax(0,1fr) 44px;gap:8px}.group-actions{flex-wrap:wrap}.modal{padding:16px}}
-.review-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}.review-filters.filter-panel{display:block;padding:14px 18px;background:#f8fafc;border-radius:8px}.filter-row{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:12px 0}.filter-row>b{font-size:12px;color:var(--mut);font-weight:600}.filter-row label{display:flex;align-items:center;gap:6px;margin:0}.filter-row input[type=checkbox]{margin:0;padding:0}.filter-panel small{color:var(--mut)}.review-tabs{display:flex;gap:28px;border-bottom:1px solid var(--line);margin:16px 0}.review-tabs button{border:0;border-radius:0;padding:14px 10px;background:transparent}.review-tabs [aria-selected=true]{border-bottom:3px solid var(--pri);color:var(--pri);font-weight:700}.review-tabs .tab-count{background:#eef2f7;border-radius:10px;padding:2px 7px;margin-left:5px}.group-row{display:flex;gap:8px;align-items:start}.group-row input{margin-top:20px}.matching-member.filter-hit{background:#edf8ee}.matching-tags span{cursor:default}.matching-tags .multiple{background:#fef3c7;color:var(--amb)}.matching-tags .unique{background:#dcfce7;color:var(--grn)}.matching-tags .none{background:#f1f4f9;color:var(--mut)}#dirtyStatus{color:var(--amb)}#selectionCount{color:var(--mut)}.save-bar{justify-content:flex-end}.save-bar #saveStatus{color:var(--grn)}
+.review-filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}.review-filters.filter-panel{display:block;padding:14px 18px;background:#f8fafc;border-radius:8px}.filter-row{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:12px 0}.filter-row>b{font-size:12px;color:var(--mut);font-weight:600}.filter-row label{display:flex;align-items:center;gap:6px;margin:0}.filter-row input[type=checkbox]{margin:0;padding:0}.filter-panel small{color:var(--mut)}.review-tabs{display:flex;gap:28px;border-bottom:1px solid var(--line);margin:16px 0}.review-tabs button{border:0;border-radius:0;padding:14px 10px;background:transparent}.review-tabs [aria-selected=true]{border-bottom:3px solid var(--pri);color:var(--pri);font-weight:700}.review-tabs .tab-count{background:#eef2f7;border-radius:10px;padding:2px 7px;margin-left:5px}.group-row{display:flex;gap:8px;align-items:start}.group-row input{margin-top:20px}.matching-member.filter-hit{background:#edf8ee}.matching-tags span{cursor:default}.matching-tags .multiple{background:#fef3c7;color:var(--amb)}.matching-tags .unique{background:#dcfce7;color:var(--grn)}.matching-tags .none{background:#f1f4f9;color:var(--mut)}#dirtyStatus{color:var(--amb)}#selectionCount{color:var(--mut)}.save-bar{justify-content:flex-end}.save-bar #saveStatus{color:var(--grn)}.sku-group-summary{display:flex;align-items:flex-start;gap:12px}.sku-group-summary>img,.sku-group-summary>span{display:block;width:120px;height:120px;flex:0 0 120px;object-fit:contain;background:white;border:1px solid #eef2f7;border-radius:8px}
 #snapshotInfo{margin:0}#snapshotInfo .snapshot-meta{margin:4px 0 0}#snapshotInfo .snapshot-meta span+span{margin-left:2em}#snapshotInfo .snapshot-tally{font-size:22px;font-weight:700;color:var(--pri);margin:6px 0 0}
 #groupDetail>aside.conflict{border:1px solid var(--red);border-radius:6px;padding:10px 12px;margin:10px 0;background:#fef2f2}
 #groupDetail>aside.conflict b{color:var(--red)}
@@ -55,6 +55,25 @@
 /* 滚动锚定会在右列滚回顶部之后又把位置拉回旧处（换组的重画就是一次内容替换），关掉它。 */
 #groupDetail{overflow-y:auto;overflow-anchor:none}
 }
+
+[hidden]{display:none!important}#reviewPage:has(#skuReviewControls:not([hidden])){max-width:none}main:has(#skuReviewControls:not([hidden])){max-width:1880px;width:calc(100% - 32px)}
+/* SKU confirmation reserves the viewport for evidence, keeping product review unchanged. */
+body:has(#skuReviewControls:not([hidden])) header{padding:10px 40px}
+main:has(#skuReviewControls:not([hidden])){margin:8px auto}
+#reviewPage:has(#skuReviewControls:not([hidden])){padding:16px;margin:8px 0}
+#reviewPage:has(#skuReviewControls:not([hidden])) h2{margin:0}
+#reviewPage:has(#skuReviewControls:not([hidden]))>.muted{margin:6px 0}
+#reviewPage:has(#skuReviewControls:not([hidden])) .review-tabs{margin:6px 0}
+#reviewPage:has(#skuReviewControls:not([hidden])) .review-tabs button{padding:6px 10px}
+#reviewPage:has(#skuReviewControls:not([hidden])) #dirtyStatus{margin:4px 0}
+#reviewPage:has(#skuReviewControls:not([hidden])) .save-bar{margin-top:8px;flex-wrap:wrap}
+#skuQuery{width:min(100%,1000px);box-sizing:border-box;margin:8px 0 12px}#skuReviewControls>.bar{flex-wrap:wrap}#skuReviewControls button[aria-selected=true]{background:#e2eaf4;border-color:var(--pri)}
+#reviewPage:has(#skuReviewControls:not([hidden])) .review-layout{grid-template-columns:310px minmax(0,1fr);gap:16px;margin-top:8px}
+#products .group-choice[data-sku-group]{display:flex;gap:10px;align-items:center;padding:10px;overflow-wrap:anywhere}#products [data-sku-group] img{width:80px;height:80px;object-fit:contain;background:#f5f6f8;flex-shrink:0}.status-tag{display:inline-block;padding:3px 8px;border-radius:5px;background:#edf2f8;color:#334155;font-size:13px}
+.sku-evidence-card{grid-template-columns:135px minmax(0,1fr)}.sku-evidence-card .photo img{object-fit:contain}.sku-members.compact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.sku-members.compact .sku-evidence-card{grid-template-columns:100px minmax(0,1fr);gap:10px}.sku-edit-toolbar{position:sticky;top:0;background:white;z-index:1;padding:10px 0;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+.parent-filters,.parent-actions,.parent-pager{flex-wrap:wrap;gap:8px}.parent-filters label{font-size:13px}.parent-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:16px}.parent-table-scroll,#parentDetail{max-height:55vh;overflow:auto}.parent-table{width:100%;border-collapse:collapse;font-size:13px}.parent-table th,.parent-table td{padding:8px;border-bottom:1px solid var(--line);text-align:left;overflow-wrap:anywhere}.parent-table img{width:54px;height:54px;object-fit:contain}.parent-table th{position:sticky;top:0;background:white}.parent-pager input{width:65px}#parentMembers{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}#parentList button{display:block;width:100%;text-align:left;margin:6px 0;overflow-wrap:anywhere}.target-choice{display:block;width:100%;text-align:left;margin:6px 0;white-space:normal}#skuOperationImpact{white-space:pre-line}#skuOperationDialog input,#parentSearch{box-sizing:border-box;max-width:100%}.group-actions{flex-wrap:wrap}#groupDetail>div.bar{align-items:flex-start;flex-wrap:wrap}
+@media(max-width:1100px){.sku-members.compact{grid-template-columns:1fr}.parent-layout{grid-template-columns:1fr}#reviewPage:has(#skuReviewControls:not([hidden])) .review-layout{grid-template-columns:230px minmax(0,1fr)}}
+@media(max-width:800px){#reviewPage:has(#skuReviewControls:not([hidden])) .review-layout{grid-template-columns:1fr}.sku-evidence-card{grid-template-columns:100px minmax(0,1fr)}.parent-table-scroll{overflow-x:auto}.parent-table{min-width:650px}}
 </style>
 <header><h1>畅销品监控 · 销量分析</h1><span>选择日期 · 固定库存 · 核对商品</span><span id="fixtureBadge" hidden style="color:#b45309;font-weight:700">测试模式 · 测试数据</span></header>
 <main><div class="tabs">
@@ -189,7 +208,26 @@ const reviewControls=document.createElement('div');
 // 徽标是页签名字的一部分（读屏能听到组数），不是纯装饰；计数口径见 renderProducts 里的页签块。
 reviewControls.innerHTML=`<p id="dirtyStatus" role="status"></p><div class="review-tabs" role="tablist" aria-label="确认状态"><button role="tab" data-tab="pending" aria-selected="true">待确认 <span class="tab-count">0</span></button><button role="tab" data-tab="confirmed" aria-selected="false">已确认 <span class="tab-count">0</span></button><button role="tab" data-tab="all" aria-selected="false">全部 <span class="tab-count">0</span></button></div><div class="review-filters filter-panel"><label>搜索分组商品 <input id="reviewQuery" placeholder="商品名称、编号或店铺"></label><div class="filter-row" role="group" aria-label="商品来源"><b>商品来源</b><label><input type="checkbox" data-filter="origin" value="新商品">新商品</label><label><input type="checkbox" data-filter="origin" value="信息变更">信息变更</label></div><div class="filter-row" role="group" aria-label="匹配状态"><b>匹配状态</b><label><input type="checkbox" data-filter="match" value="暂无匹配同款">暂无匹配同款</label><label><input type="checkbox" data-filter="match" value="匹配唯一同款">匹配唯一同款</label><label><input type="checkbox" data-filter="match" value="匹配多组同款">匹配多组同款</label></div><small>标签属于商品；同一商品同时符合两类条件才命中。命中后展示完整组，突出匹配成员。</small></div><div class="review-filters" id="batchRow"><button id="batchSelected" onclick="openBulk(false)"></button><button id="batchFiltered" onclick="openBulk(true)"></button><span id="selectionCount"></span></div>`;
 $('reviewPage').insertBefore(reviewControls,document.querySelector('.review-layout'));
-reviewControls.insertAdjacentHTML('beforeend', `<div id="skuReviewControls" hidden><div class="review-filters filter-panel"><label>搜索 SKU 分组 <input id="skuQuery" placeholder="商品名称、SKU 名称、商家编码、商品编号、平台 SKU 编号或同款分组编号"></label><small>搜索命中任一成员时展示完整同款组；按同款分组编号可直接定位该组及其成员。</small></div></div>`);
+reviewControls.insertAdjacentHTML('beforeend', `<div id="skuReviewControls" hidden>
+<div class="bar"><div role="tablist" aria-label="分组层级"><button id="childTab" role="tab" aria-selected="true" onclick="skuWorkspace('child')">子层</button><button id="parentTab" role="tab" aria-selected="false" onclick="skuWorkspace('parent')">母层</button></div><label>明细密度 <select id="skuDensity" onchange="renderSkuDraft()"><option value="detail">详细</option><option value="compact">紧凑 2 列</option></select></label></div>
+<input id="skuQuery" aria-label="搜索 SKU 分组" placeholder="子层 / 母层编号和名称、SKU、商家编码、店铺或商品">
+</div>`);
+$('reviewPage').querySelector('.review-layout').insertAdjacentHTML('afterend', `<section id="parentWorkspace" hidden>
+<div class="bar parent-filters">
+<label>归属 <select id="parentAssignment" onchange="parentFilterChanged()"><option value="all">全部</option><option value="unassigned">待归母层</option><option value="assigned">已归母层</option></select></label>
+<label>子层确认 <select id="parentChildStatus" onchange="parentFilterChanged()"><option value="all">全部</option><option value="pending">待确认</option><option value="confirmed">已确认</option></select></label>
+<label>母层确认 <select id="parentStatus" onchange="parentFilterChanged()"><option value="all">全部</option><option value="pending">待确认</option><option value="confirmed">已确认</option></select></label>
+<label>异常 / 调整 <select id="parentIssue" onchange="parentFilterChanged()"><option value="all">全部</option><option value="abnormal">有异常</option><option value="adjusted">人工调整</option></select></label>
+<label>排序 <select id="parentSort" onchange="parentFilterChanged()"><option value="priority">异常、待处理优先</option><option value="code">商家编码</option><option value="sku">SKU 名称</option><option value="shop">店铺 / 商品</option></select></label>
+<label>筛选变化时 <select id="selectionPolicy"><option value="keep">保留已选</option><option value="clear">清空已选</option></select></label>
+</div>
+<div class="bar"><button onclick="selectParentChildren('page')">选择当前页</button><button onclick="selectParentChildren('filtered')">选择筛选结果</button><button onclick="parentSelection.clear();renderParentWorkspace()">清空选择</button><span id="parentSelectionCount" role="status"></span></div>
+<div class="bar parent-actions"><button data-mutation onclick="previewParent('create')">用所选子层建立母层</button><button data-mutation onclick="previewParent('move')">转移到母层</button><button data-mutation onclick="previewParent('remove')">移出母层</button><button data-mutation onclick="confirmSelectedChildren()">确认所选子层</button></div>
+<div class="parent-layout"><div><div class="parent-table-scroll"><table class="parent-table"><thead><tr><th>选择</th><th>图片</th><th>子层编号 / 名称</th><th>SKU 数</th><th>确认</th><th>归属母层</th></tr></thead><tbody id="parentRows"></tbody></table></div>
+<div class="bar parent-pager"><button id="parentPrev" onclick="parentPage--;renderParentWorkspace()">上一页</button><span id="parentPageInfo"></span><button id="parentNext" onclick="parentPage++;renderParentWorkspace()">下一页</button><label>每页 <select id="parentPageSize" onchange="parentPage=0;renderParentWorkspace()"><option>20</option><option selected>50</option><option>100</option></select></label><label>跳页 <input id="parentJump" type="number" min="1" value="1"></label><button onclick="parentPage=Math.max(0,Number($('parentJump').value)-1);renderParentWorkspace()">跳转</button></div></div>
+<aside id="parentDetail"><input id="parentSearch" aria-label="搜索母层" placeholder="母层编号 / 名称" oninput="renderParentWorkspace()"><div id="parentList"></div><div id="parentMembers"></div></aside></div></section>`);
+document.body.insertAdjacentHTML('beforeend', `<dialog id="skuOperationDialog" class="modal" aria-label="统一分组操作"><h2 id="skuOperationTitle"></h2><p id="skuOperationImpact"></p><label id="skuTargetLabel">查找目标 <input id="skuTargetQuery" oninput="renderSkuTargets()" placeholder="编号、名称、商家编码或成员"></label><div id="skuTargetResults" class="modal-body"></div><p id="skuTargetStatus" role="status"></p><div class="bar"><button onclick="$('skuOperationDialog').close()">取消</button><button id="skuOperationApply" data-mutation onclick="applySkuOperation()">执行整批操作</button></div></dialog>`);
+let skuLayer='child', skuSelection=new Set(), parentSelection=new Set(), parentPage=0, selectedParent=null, skuOperation=null;
 // 页签按钮专属绑定：阶段图例的节点也带 data-tab，别把它卷进来（票 16）。切页签清掉匹配结果。
 document.querySelectorAll('.review-tabs [data-tab]').forEach(button=>button.onclick=()=>{reviewTab=button.dataset.tab;matchResult=null;resetReview();});
 $('reviewQuery').addEventListener('input',resetReview);
@@ -299,9 +337,11 @@ function showScreen(name){
 // 落屏门禁（票 06，与既有结果可见性判定同一口径）：已保存（不脏）且没有待确认组。
 function resultsReady(snapshot){
     if(snapshot.migration_note)return false;
+    if(snapshot.member_kind==='sku')return !snapshot.dirty&&snapshot.groups.length>0&&snapshot.confirmation_gate?.ready===true;
     return !snapshot.dirty&&snapshot.groups.length>0&&snapshot.groups.every(g=>groupConfirmed(g));
 }
 function show(snapshot) {
+    if(currentSnapshot?.id!==snapshot.id){skuSelection.clear();parentSelection.clear();skuLayer='child';parentPage=0;selectedParent=null;}
     currentSnapshot=snapshot;
     productPage=0; selectedGroup=null;renderedGroup=null;renderedPage=null;reviewTab=snapshot.migration_note?'all':'pending';checkedGroups.clear();showZeroGroups=false;rankPage=0;matchResult=null;
     $('reviewQuery').value='';
@@ -387,30 +427,18 @@ function skuTreeHTML(g){
     return shops.map(shop=>`<div class="tree" data-shop="${esc(shop)}"><b>▾ ${esc(skuShopName({shop_key:shop}))}</b>${g.products.filter(p=>p.shop_key===shop).map(p=>`<div class="tree" data-product="${esc(p.offer_id)}"><b>${esc(p.product_name)}</b><p>本组内销量小计 <b>${p.sales}</b></p>${switchNotes(p)}${chart(p.points,false,'本组内商品')}${p.members.map(ref=>{const m=currentSnapshot.members.find(item=>skuMemberKey(item)===skuMemberKey(ref));return `<details class="sku-row" data-sku-id="${esc(m.sku_id)}"><summary><div class="product">${rankingPhoto(m)}<div>${skuHeading(m)}</div></div><span class="sku-total">销量 <b>${m.sales}</b></span></summary><p>原始商品名称：${esc(m.product_name)} · 原始 SKU 名称：${esc(m.raw_sku_name||'（空）')}</p><p>平台 SKU：${esc(m.sku_id)} · 观测：${esc(m.observed_at||m.observed_date)}${m.evidence_note?' · '+esc(m.evidence_note):''}</p>${chart(m.points,true)}</details>`;}).join('')}</div>`).join('')}</div>`).join('');
 }
 function skuStatus(g){return g.excluded_group?'人工排除':g.confirmed?'已确认':'待确认';}
-function skuImageSource(m){if(m.image_source==='product_main_same_observation'&&m.single_sku===true)return 'SKU 专图';return ({sku:'SKU 专图',product_main_same_observation:'同次商品主图代填',missing:'当次缺图'})[m.image_source]||'未知来源';}
-function skuSearchValues(g){return g.members.flatMap(ref=>{const m=currentSnapshot.members.find(item=>skuMemberKey(item)===skuMemberKey(ref))||{};return [m.product_name,m.raw_sku_name,m.merchant_code,...(m.merchant_codes||[]),m.offer_id,m.sku_id,m.shop_key,skuShopName(m),g.id];}).map(v=>String(v||'').toLocaleLowerCase());}
+function skuGroupConfirmed(g){return g.confirmed===true&&!g.excluded_group;}
+function skuStatusGroups(ordered){
+    if(reviewTab==='all')return ordered;
+    return ordered.filter(g=>skuGroupConfirmed(g)===(reviewTab==='confirmed'));
+}
+function skuImageSource(m){return ({sku:'SKU 专图',product_main_same_observation:'同次商品主图代填',missing:'当次缺图'})[m.image_source]||'未知来源';}
+function skuSearchValues(g){return g.members.flatMap(ref=>{const m=currentSnapshot.members.find(item=>skuMemberKey(item)===skuMemberKey(ref))||{};return [m.product_name,m.raw_sku_name,m.merchant_code,...(m.merchant_codes||[]),m.offer_id,m.sku_id,m.shop_key,skuShopName(m),g.id,g.name,g.parent_id,(currentSnapshot.parent_groups||[]).find(p=>p.id===g.parent_id)?.name];}).map(v=>String(v||'').toLocaleLowerCase());}
 function skuConfirm(id){return updateDraft({action:'confirm_groups',groups:[id]});}
 function skuWithdraw(id){return updateDraft({action:'withdraw_groups',groups:[id]});}
-function skuEdit(action,index,target=null){
-    const m=currentSnapshot.members[index], source=skuGroupFor(m);
-    if(!m||!source)return false;
-    return updateDraft({action,group:source.id,member:{shop_key:m.shop_key,offer_id:m.offer_id,sku_id:m.sku_id},target});
-}
-function skuMove(index){
-    const m=currentSnapshot.members[index], source=skuGroupFor(m);
-    if(!m||!source)return;
-    const choices=currentSnapshot.groups.filter(g=>g.id!==source.id&&!g.excluded_group).map(g=>g.id);
-    if(!choices.length){error(new Error('当前没有可加入的其他 SKU 组'));return;}
-    const target=window.prompt(`请输入目标同款分组编号（可选：${choices.join('、')}）`,choices[0]);
-    if(target&&choices.includes(target))skuEdit('move',index,target);
-}
-function skuRemove(index){skuEdit('remove',index);}
-function skuExclude(index){skuEdit('exclude',index);}
-function skuUndoExclude(index){skuEdit('undo_exclude',index);}
 function skuGroupActions(g){
     const id=esc(g.id);
-    if(g.excluded_group)return `<button data-mutation data-group="${id}" onclick="skuUndoExclude(${skuMemberIndex(g.members[0])})">撤销人工排除</button>`;
-    return `${g.confirmed?`<button data-mutation data-group="${id}" onclick="skuWithdraw(this.dataset.group)">撤回确认</button>`:`<button data-mutation data-group="${id}" onclick="skuConfirm(this.dataset.group)">确认当前分组</button>`}<button data-mutation onclick="openAdd()">添加 SKU</button>`;
+    return `${g.confirmed?`<button data-mutation data-group="${id}" onclick="skuWithdraw(this.dataset.group)">撤回确认</button>`:`<button data-mutation data-group="${id}" onclick="skuConfirm(this.dataset.group)">确认当前分组</button>`}`;
 }
 function skuRecommendation(m){
     const r=m.recommendation;
@@ -418,7 +446,7 @@ function skuRecommendation(m){
     const alternatives=(m.candidate_groups||[]).filter(id=>id!==r.group_id);
     const heading=r.group_id?`多候选推荐：${esc(r.group_id)} · 并非人工确认`:'多个候选，无法确定归属';
     const choices=alternatives.map(id=>{const g=currentSnapshot.groups.find(g=>g.id===id);return g?`${esc(id)} · ${esc(skuRepresentative(g)?.display_name||'')} · ${g.members.length} 个 SKU（${esc(skuStatus(g))}）`:`${esc(id)}（历史候选，当前已不存在）`;}).join('；');
-    return `<aside class="change sku-recommendation"><b>${heading}</b><p>推荐理由：${esc(r.reason)}</p><p>其他候选（比较时）：${choices||'无'}；可用“移到其他组”人工调整。</p><small>${r.cached?'复用有效候选语境':'模型候选比较'}；自动建议不替代当前人工决定。</small></aside>`;
+    return `<aside class="change sku-recommendation"><b>${heading}</b><p>推荐理由：${esc(r.reason)}</p><p>其他候选（比较时）：${choices||'无'}；可用上方统一 SKU 操作调整。</p><small>${r.cached?'复用有效候选语境':'模型候选比较'}；自动建议不替代当前人工决定。</small></aside>`;
 }
 function skuModelWork(m) {
     if(!m.model_work?.length)return '';
@@ -430,44 +458,141 @@ function skuMatchingLine(summary) {
         + ((summary.retryable||0)>0?'；只补未完成项。需要配置时请修改分析配置、保存草稿并重启，再继续选择性重试。':summary.recheckable>0?'；缺证据项可在补齐后重新检查，不重复调用已完成结果。':'；没有可重试的未完成调用。')
         + ` ${(currentSnapshot.limitations||[]).join('；')}`;
 }
-function renderSkuMember(m,g){
-    const index=skuMemberIndex(m), source=skuImageSource(m);
-    const evidence=m.evidence_note?`<aside class="change"><b>证据说明</b><p>${esc(m.evidence_note)}</p></aside>`:'';
-    const basis=g.manual_reason||m.grouping_basis||g.grouping_basis||'暂时独立，尚未人工确认';
-    const changes=m.evidence_changes?.length?`<aside class="change"><b>证据变化</b>：${m.evidence_changes.map(esc).join('、')}；保留原人工归属，需重新确认。</aside>`:'';
-    const addition=m.added_to_group?`<aside class="change"><b>新增 SKU</b> · ${m.grouping_basis === "同码归组" ? `同码依据：${esc(m.merchant_code)}` : `自动依据：${esc(m.grouping_basis||g.grouping_basis)}`}；整个组待重新确认。</aside>`:'';
-    const pending=m.matching_note?`<aside class="change">${esc(m.matching_note)}${m.candidate_groups?.length?` · 候选组：${m.candidate_groups.map(esc).join('、')}`:''}</aside>`:'';
-    return `<section class="matching-member sku-evidence-card" data-sku="${esc(m.sku_id)}"><div>${productPhoto(m)}</div><div class="member-info"><h4>${esc(m.product_name||m.offer_id)} ${sourceIcon(m)}</h4><p>原始 SKU 名称：${esc(m.raw_sku_name||'（空）')}</p><p>匹配商品名称：${esc(m.matching_input?.product_name||m.product_name||'')}</p><p>匹配 SKU 名称：${esc(m.matching_input?.sku_name||'空')}</p><p>店铺：${esc(skuShopName(m))} · 商品编号：${esc(m.offer_id)} · 平台 SKU：${esc(m.sku_id)}（平台 SKU 编号）</p><p><b>区间销量：${esc(m.sales)}</b>（SKU 销售单位，不换算实物数量）</p><p>观测库存：${esc(m.stock??'未知')} · 价格：${esc(m.price??'未知')}</p><p>观测时间：${esc(m.observed_at||((m.observed_date||'')+'（精确时间不可恢复）'))}</p><p>完整观测：${m.observation_complete?`${esc(m.observation_sku_count)} 个 SKU`:'无法证明'} · 单 SKU：${m.single_sku===null?'无法证明':m.single_sku?'是':'否'}</p><p>SKU 图片来源：${esc(source)}${m.image_observed_at?` · 观测于 ${esc(m.image_observed_at)}`:''}</p>${skuCode(m)}${m.image_judgments?.length?`<p>图文依据：${m.image_judgments.map(j=>esc(j.reason)).join("；")}（${m.image_judgments.every(j=>j.cached)?"复用有效判断":"SKU 图文判断"}）</p>`:""}<p>归组依据：${esc(basis)}</p>${addition}${skuRecommendation(m)}${changes}${pending}${skuModelWork(m)}${evidence}<div class="group-actions"><button data-mutation onclick="skuMove(${index})">移到其他组</button>${g.excluded_group?`<button data-mutation onclick="skuUndoExclude(${index})">撤销排除</button>`:`<button data-mutation onclick="skuRemove(${index})">移出／独立</button><button data-mutation onclick="skuExclude(${index})">排除</button>`}</div></div></section>`;
+function skuAnomalies(m){
+    const notes=[];
+    if(m.image_source==='product_main_same_observation')notes.push('同次商品主图代填，非 SKU 专图');
+    if(!m.image_data||m.image_source==='missing')notes.push('当次缺图：缺少 SKU 图片');
+    if(m.code_ambiguous)notes.push('商家编码有歧义');
+    if(m.evidence_note)notes.push(m.evidence_note);
+    if(m.matching_note)notes.push(m.matching_note);
+    if(m.evidence_changes?.length)notes.push('证据变化：'+m.evidence_changes.join('、'));
+    if(m.added_to_group)notes.push('自动新增 SKU 成员，需重新确认');
+    for(const task of m.model_work||[])if(!task.completed)notes.push(task.reason);
+    return [...new Set(notes.filter(Boolean))];
 }
+function skuProgramLabel(m){
+    if(!m.program_match||(m.model_work||[]).some(t=>!t.completed))return '';
+    const count=m.program_match.count;
+    return `<div class="matching-tags"><span>${count>1?'匹配多组同款':count===1?'匹配唯一同款':'暂无匹配同款'}</span></div>`;
+}
+function renderSkuMember(m,g){
+    const key=skuMemberKey(m), notes=skuAnomalies(m);
+    const candidates=[...new Set(m.candidate_groups?.length?m.candidate_groups:(m.program_match?.candidates||[]))].filter(id=>id!==g.id);
+    const basis=g.manual_reason||m.grouping_basis||g.grouping_basis||'暂时独立，尚未人工确认';
+    return `<section class="matching-member sku-evidence-card" data-sku="${esc(m.sku_id)}"><div><label><input type="checkbox" aria-label="选择 SKU ${esc(m.sku_id)}" ${skuSelection.has(key)?'checked':''} onchange="selectSku(${skuMemberIndex(m)},this.checked)">选择</label>${productPhoto(m)}${skuProgramLabel(m)}</div><div class="member-info"><h4>${esc(m.raw_sku_name||m.sku_id)}</h4><p><a href="${esc(/^https?:/i.test(m.product_url||'')?m.product_url:'#')}" data-offer="${esc(m.offer_id)}" onclick="openCurrentSource(event,this.dataset.offer)">${esc(m.product_name||m.offer_id)}</a> ${sourceIcon(m)}</p>${skuCode(m)}<p>店铺：<span title="${esc(skuShopName(m))}">${esc(m.shop_key)}</span> · 商品编号：${esc(m.offer_id)} · SKU 编号：${esc(m.sku_id)}</p><p>价格：${esc(m.price??'未知')}</p><p>归组依据：${esc(basis)}</p>${m.image_judgments?.length?`<details><summary>查看图文判断依据</summary>${m.image_judgments.map(j=>`<p>${esc(j.reason)} · ${j.cached?'复用有效判断':'SKU 图文判断'}</p>`).join('')}</details>`:''}${notes.length?`<aside class="change sku-anomalies"><b>异常信息</b>${notes.map(note=>`<p>${esc(note)}</p>`).join('')}${skuModelWork(m)}</aside>`:''}<aside class="sku-candidates"><b>其他疑似归组</b>${candidates.length?candidates.map(id=>{const c=currentSnapshot.groups.find(item=>item.id===id);return c?`<details><summary>${esc(c.id)} · ${esc(c.name)} · ${c.members.length} 个 SKU</summary>${skuGroupMembers(c).map(item=>`<p>${esc(item.raw_sku_name||item.sku_id)} · ${esc(item.product_name)} · ${esc(item.merchant_code||'无有效编码')}</p>`).join('')}</details>`:`<p>${esc(id)}（历史候选，当前已不存在）</p>`;}).join(''):'<p>暂无有效替代候选</p>'}${skuRecommendation(m)}<small>调整通过上方统一 SKU 操作。</small></aside></div></section>`;
+}
+function selectSku(index,checked){const key=skuMemberKey(currentSnapshot.members[index]);checked?skuSelection.add(key):skuSelection.delete(key);$('skuSelectionCount').textContent=`已选 ${skuSelection.size} 个 SKU`}
 function renderSkuDraft() {
     const s=currentSnapshot;
     reviewControls.hidden=false;
-    reviewControls.querySelector('.review-tabs').hidden=true;
+    reviewControls.querySelector('.review-tabs').hidden=false;
     reviewControls.querySelector('.filter-panel').hidden=true;
     $('batchRow').hidden=true;
     $('skuReviewControls').hidden=false;
     renderMatching();
     const query=($('skuQuery').value||'').trim().toLocaleLowerCase();
     const ordered=(s.review_order||s.groups.map(g=>g.id)).map(id=>s.groups.find(g=>g.id===id)).filter(Boolean);
-    const filtered=query?ordered.filter(g=>skuSearchValues(g).some(v=>v.includes(query))):ordered;
+    const statusFiltered=skuStatusGroups(ordered);
+    const filtered=query?statusFiltered.filter(g=>skuSearchValues(g).some(v=>v.includes(query))):statusFiltered;
+    const total=s.groups.length, pending=s.groups.filter(g=>!skuGroupConfirmed(g)).length;
+    const tabCounts={pending,confirmed:total-pending,all:total};
+    document.querySelectorAll('.review-tabs [data-tab]').forEach(button=>{
+        button.setAttribute('aria-selected',button.dataset.tab===reviewTab);
+        button.querySelector('.tab-count').textContent=tabCounts[button.dataset.tab];
+    });
     const pages=Math.max(1,Math.ceil(filtered.length/GROUPS_PER_PAGE));
     productPage=Math.min(productPage,pages-1);
     const start=productPage*GROUPS_PER_PAGE, visible=filtered.slice(start,start+GROUPS_PER_PAGE);
     if(!visible.some(g=>g.id===selectedGroup))selectedGroup=visible[0]?.id;
-    $('products').innerHTML=visible.map(g=>{const lead=skuRepresentative(g);return `<button class="group-choice" aria-pressed="${g.id===selectedGroup}" data-sku-group="${esc(g.id)}"><b>${esc(g.id)} · ${g.sku_count||g.members.length} 个 SKU</b>${rankingPhoto(lead)}<small>${esc(lead?.display_name||'')} · ${esc(skuImageSource(lead||{}))} · 组销量 ${esc(g.sales||0)}</small><small>店铺 ${esc(g.shop_count||0)} · 商品 ${esc(g.product_count||0)} · ${esc(skuStatus(g))}</small></button>`;}).join('')||'<p class="muted">没有匹配的 SKU 分组</p>';
-    $('products').querySelectorAll('[data-sku-group]').forEach(b=>b.onclick=()=>{selectedGroup=b.dataset.skuGroup;renderSkuDraft();});
+    $('products').innerHTML=visible.map(g=>`<button class="group-choice" data-sku-group="${esc(g.id)}" aria-pressed="${g.id===selectedGroup}">${rankingPhoto(skuRepresentative(g))}<div><b>${esc(g.id)}</b><small>${esc(g.name)}</small><span class="status-tag">${esc(skuStatus(g))}</span></div></button>`).join('')||'<p class="muted">没有匹配的 SKU 分组</p>';
+    $('products').querySelectorAll('[data-sku-group]').forEach(b=>b.onclick=()=>{selectedGroup=b.dataset.skuGroup;skuSelection.clear();renderSkuDraft();});
     const g=s.groups.find(item=>item.id===selectedGroup);
-    $('groupDetail').innerHTML=g?`<div class="bar"><h3>${esc(g.id)} · ${esc(g.sku_count||g.members.length)} 个 SKU</h3><div class="group-actions">${skuGroupActions(g)}</div></div><p>店铺数 <b>${esc(g.shop_count||0)}</b> · 商品数 <b>${esc(g.product_count||0)}</b> · SKU 数 <b>${esc(g.sku_count||g.members.length)}</b> · 组内销量 <b>${esc(g.sales||0)}</b> · <span class="group-status">${esc(skuStatus(g))}</span></p>${skuSummary(g)}${g.manual_reason?`<aside><b>人工依据</b><p>${esc(g.manual_reason)}</p></aside>`:''}${skuGroupMembers(g).slice().sort((a,b)=>b.sales-a.sales||skuMemberKey(a).localeCompare(skuMemberKey(b))).map(m=>renderSkuMember(m,g)).join('')}`:'暂无符合条件的 SKU 分组';
-    $('snapshotInfo').innerHTML=`<p class="snapshot-meta"><span><b>日期区间</b>：${esc(s.start)} — ${esc(s.end)}</span><span><b>SKU 成员</b>：${esc(s.members.length)} 个 SKU</span><span><b>同款组</b>：${esc(s.groups.length)}</span></p>`;
+    const valid=new Set(g?.members.map(skuMemberKey)||[]);skuSelection=new Set([...skuSelection].filter(key=>valid.has(key)));
+    $('groupDetail').innerHTML=g?`<div class="bar"><h3>${esc(g.id)} · ${esc(g.name)}</h3><div class="group-actions">${skuGroupActions(g)}</div></div><p><span class="status-tag group-status">${esc(skuStatus(g))}</span> · ${g.parent_id?`母层 ${esc(g.parent_id)}`:'待归母层'}</p>${skuGroupEvidence(g)}<div class="bar sku-edit-toolbar"><button onclick="skuSelection=new Set(skuGroupMembers(currentSnapshot.groups.find(g=>g.id===selectedGroup)).map(skuMemberKey));renderSkuDraft()">选择本组全部</button><span id="skuSelectionCount">已选 ${skuSelection.size} 个 SKU</span><button data-mutation onclick="previewSkus('move')">移动所选 SKU</button><button data-mutation onclick="previewSkus('split')">一起拆出</button><button data-mutation onclick="openAdd()">搜索添加 SKU</button></div><div class="sku-members ${$('skuDensity').value==='compact'?'compact':''}">${skuGroupMembers(g).slice().sort((a,b)=>Number(!!skuAnomalies(b).length)-Number(!!skuAnomalies(a).length)||String(a.merchant_code||'').localeCompare(String(b.merchant_code||''))||String(a.raw_sku_name||'').localeCompare(String(b.raw_sku_name||''))||skuMemberKey(a).localeCompare(skuMemberKey(b))).map(m=>renderSkuMember(m,g)).join('')}</div>`:'暂无符合条件的 SKU 分组';
+    $('snapshotInfo').innerHTML=`<p class="snapshot-meta"><span><b>日期区间</b>：${esc(s.start)} — ${esc(s.end)}</span><span><b>SKU 成员</b>：${esc(s.members.length)} 个 SKU</span><span><b>同款组</b>：${esc(s.groups.length)}</span></p>${s.restored_exclusion_count?`<p role="status">已恢复 ${esc(s.restored_exclusion_count)} 个原人工排除的 SKU，请重新确认。</p>`:''}`;
     $('dirtyStatus').textContent=s.dirty?'未保存':'';
     $('pageInfo').textContent=filtered.length?`${start+1}–${Math.min(start+GROUPS_PER_PAGE,filtered.length)} / ${filtered.length} 个 SKU 分组`:'0 / 0 个 SKU 分组';
     $('prev').disabled=productPage===0;$('next').disabled=start+GROUPS_PER_PAGE>=filtered.length;
-    updateSaveGate();
+    document.querySelector('.review-layout').hidden=skuLayer==='parent';
+    $('parentWorkspace').hidden=skuLayer!=='parent';
+    $('childTab').setAttribute('aria-selected',String(skuLayer==='child'));$('parentTab').setAttribute('aria-selected',String(skuLayer==='parent'));
+    if(skuLayer==='parent')renderParentWorkspace();
+    updateSaveGate();fitReviewColumns();
 }
-$('skuQuery').addEventListener('input',()=>{productPage=0;selectedGroup=null;renderSkuDraft();});
+$('skuQuery').addEventListener('input',()=>{productPage=0;selectedGroup=null;parentFilterChanged();renderSkuDraft();});
+
+function skuWorkspace(layer){skuLayer=layer;renderSkuDraft();}
+function openSkuChild(id){
+    $('skuQuery').value='';reviewTab='all';selectedGroup=id;
+    const ordered=currentSnapshot.review_order||currentSnapshot.groups.map(g=>g.id);
+    productPage=Math.max(0,Math.floor(ordered.indexOf(id)/GROUPS_PER_PAGE));skuSelection.clear();skuWorkspace('child');
+}
+function parentFilterChanged(){parentPage=0;if($('selectionPolicy').value==='clear')parentSelection.clear();if(currentSnapshot?.member_kind==='sku')renderParentWorkspace();}
+function filteredParentChildren(){
+    const query=$('skuQuery').value.trim().toLocaleLowerCase(), assignment=$('parentAssignment').value, child=$('parentChildStatus').value, status=$('parentStatus').value, issue=$('parentIssue').value;
+    const parents=new Map((currentSnapshot.parent_groups||[]).map(p=>[p.id,p]));
+    const groups=currentSnapshot.groups.filter(g=>(!query||skuSearchValues(g).some(v=>v.includes(query)))&&(assignment==='all'||(assignment==='assigned')===!!g.parent_id)&&(child==='all'||(child==='confirmed')===skuGroupConfirmed(g))&&(status==='all'||(status==='confirmed')===!!parents.get(g.parent_id)?.confirmed)&&(issue==='all'||(issue==='adjusted'?g.adjusted||g.manual_membership:skuGroupMembers(g).some(m=>skuAnomalies(m).length))));
+    const sort=$('parentSort').value;
+    const key=g=>{const m=skuGroupMembers(g)[0];return sort==='code'?String(m.merchant_code||''):sort==='sku'?String(m.raw_sku_name||''):String(m.shop_key)+' '+m.offer_id};
+    return groups.sort((a,b)=>(sort==='priority'?(Number(skuGroupMembers(b).some(m=>skuAnomalies(m).length))-Number(skuGroupMembers(a).some(m=>skuAnomalies(m).length))||Number(!b.parent_id||!b.confirmed)-Number(!a.parent_id||!a.confirmed)):0)||key(a).localeCompare(key(b)));
+}
+function renderParentWorkspace(){
+    const s=currentSnapshot, parents=s.parent_groups||[], valid=new Set(s.groups.map(g=>g.id));parentSelection=new Set([...parentSelection].filter(id=>valid.has(id)));
+    const filtered=filteredParentChildren(), size=Number($('parentPageSize').value), pages=Math.max(1,Math.ceil(filtered.length/size));
+    parentPage=Math.min(Math.max(0,parentPage),pages-1);const visible=filtered.slice(parentPage*size,(parentPage+1)*size), inFilter=new Set(filtered.map(g=>g.id));
+    $('parentSelectionCount').textContent=`已选 ${parentSelection.size} 个子层（筛选范围外 ${[...parentSelection].filter(id=>!inFilter.has(id)).length} 个）`;
+    $('parentRows').innerHTML=visible.map(g=>{const p=parents.find(p=>p.id===g.parent_id);return `<tr><td><input type="checkbox" aria-label="选择子层 ${esc(g.id)}" data-group="${esc(g.id)}" ${parentSelection.has(g.id)?'checked':''} onchange="this.checked?parentSelection.add(this.dataset.group):parentSelection.delete(this.dataset.group);renderParentWorkspace()"></td><td>${rankingPhoto(skuRepresentative(g))}</td><td><button data-group="${esc(g.id)}" onclick="openSkuChild(this.dataset.group)">${esc(g.id)}</button><div>${esc(g.name)}</div></td><td>${g.members.length}</td><td><span class="status-tag">${esc(skuStatus(g))}</span></td><td>${p?`<button data-parent="${esc(p.id)}" onclick="selectedParent=this.dataset.parent;renderParentWorkspace()">${esc(p.id)} · ${esc(p.name)}</button>`:'待归母层'}</td></tr>`;}).join('')||'<tr><td colspan="6">没有符合条件的子层</td></tr>';
+    $('parentPageInfo').textContent=`${filtered.length?parentPage*size+1:0}–${Math.min((parentPage+1)*size,filtered.length)} / 筛选 ${filtered.length}，总数 ${s.groups.length} · ${parentPage+1} / ${pages} 页`;
+    $('parentPrev').disabled=parentPage===0;$('parentNext').disabled=parentPage+1>=pages;$('parentJump').max=pages;
+    const oldParent=$('parentMembers').dataset.parent;
+    const q=$('parentSearch').value.trim().toLocaleLowerCase();const list=parents.filter(p=>(p.id+' '+p.name).toLocaleLowerCase().includes(q));
+    if(!parents.some(p=>p.id===selectedParent))selectedParent=list[0]?.id;
+    $('parentList').innerHTML=list.map(p=>`<button data-parent="${esc(p.id)}" onclick="selectedParent=this.dataset.parent;renderParentWorkspace()" aria-pressed="${p.id===selectedParent}">${esc(p.id)} · ${esc(p.name)} · ${p.children.length} 个子层 <span class="status-tag">${p.confirmed?'已确认':'待确认'}</span></button>`).join('')||'<p>暂无母层</p>';
+    const p=parents.find(p=>p.id===selectedParent);
+    const oldQuery=oldParent===selectedParent?$('parentMemberSearch')?.value||'':'';
+    $('parentMembers').dataset.parent=selectedParent||'';
+    $('parentMembers').innerHTML=p?`<h3>${esc(p.id)} · ${esc(p.name)}</h3><p>${p.confirmed?'已确认':'待确认'} · ${p.children.length} 个子层</p><button data-mutation data-parent="${esc(p.id)}" onclick="parentConfirmation(this.dataset.parent,${p.confirmed})">${p.confirmed?'撤回母层确认':'确认母层'}</button><button data-mutation onclick="previewParent('move',selectedParent)">把所选子层添加到此母层</button><input id="parentMemberSearch" aria-label="搜索母层成员" placeholder="查找母层成员" oninput="filterParentMembers()"><div id="parentMemberList">${p.children.map(id=>{const g=s.groups.find(g=>g.id===id);return `<label class="parent-member" data-search="${esc(skuSearchValues(g).join(' '))}"><input type="checkbox" data-group="${esc(g.id)}" ${parentSelection.has(g.id)?'checked':''} onchange="this.checked?parentSelection.add(this.dataset.group):parentSelection.delete(this.dataset.group);renderParentWorkspace()">${esc(g.id)} · ${esc(g.name)} · ${g.members.length} 个 SKU · ${esc(skuStatus(g))}</label>`}).join('')}</div><button data-mutation onclick="previewParent('remove')">批量移出所选子层</button>`:'';
+    if($('parentMemberSearch')){$('parentMemberSearch').value=oldQuery;filterParentMembers();}
+}
+function filterParentMembers(){const q=$('parentMemberSearch').value.trim().toLocaleLowerCase();document.querySelectorAll('.parent-member').forEach(row=>row.hidden=!row.dataset.search.includes(q));}
+function selectParentChildren(scope){const filtered=filteredParentChildren(),size=Number($('parentPageSize').value);for(const g of scope==='page'?filtered.slice(parentPage*size,(parentPage+1)*size):filtered)parentSelection.add(g.id);renderParentWorkspace();}
+async function confirmSelectedChildren(){if(!parentSelection.size)return error(new Error('请先选择子层'));await updateDraft({action:'confirm_groups',groups:[...parentSelection]});}
+function parentConfirmation(id,withdraw){return updateDraft({action:'edit_parents',operation:withdraw?'withdraw':'confirm',groups:[id]});}
+function previewSkus(action,refs=null,target=null){
+    refs=refs||currentSnapshot.members.filter(m=>skuSelection.has(skuMemberKey(m)));
+    if(!refs.length)return error(new Error('请先选择一个或多个 SKU'));
+    skuOperation={kind:'sku',action,refs:refs.map(m=>({shop_key:m.shop_key,offer_id:m.offer_id,sku_id:m.sku_id})),target};openSkuOperation();
+}
+function previewParent(action,target=null){
+    if(!parentSelection.size)return error(new Error('请先选择一个或多个子层'));
+    skuOperation={kind:'parent',action,ids:[...parentSelection],target};openSkuOperation();
+}
+function openSkuOperation(){
+    const o=skuOperation, count=o.kind==='sku'?o.refs.length:o.ids.length;
+    const sources=o.kind==='sku'?[...new Set(o.refs.map(m=>skuGroupFor(m)?.id))]:[...new Set(o.ids.map(id=>currentSnapshot.groups.find(g=>g.id===id)?.parent_id||'待归母层'))];
+    $('skuOperationTitle').textContent=o.kind==='sku'?o.action==='split'?'一起拆出为新子层':'移动 SKU':({create:'建立母层',move:'转移子层',remove:'移出母层'})[o.action];
+    $('skuOperationImpact').textContent=`处理 ${count} 个${o.kind==='sku'?' SKU':'子层'}。
+来源：${sources.join('、')}。
+${o.kind==='sku'?'受影响子层及所属母层将待确认。':'受影响母层将待确认；保留子层确认。'} 空组会自动清理。部分不适用时整批不执行。`;
+    $('skuTargetQuery').value='';$('skuTargetLabel').hidden=o.action!=='move';renderSkuTargets();$('skuOperationDialog').showModal();
+}
+function renderSkuTargets(){
+    const o=skuOperation,q=$('skuTargetQuery').value.trim().toLocaleLowerCase();
+    const all=o.kind==='sku'?currentSnapshot.groups:(currentSnapshot.parent_groups||[]);
+    const targets=all.filter(g=>(g.id+' '+g.name+' '+(o.kind==='sku'?skuSearchValues(g).join(' '):'')).toLocaleLowerCase().includes(q));
+    $('skuTargetResults').innerHTML=o.action==='move'?targets.map(g=>`<button class="target-choice" data-target="${esc(g.id)}" onclick="skuOperation.target=this.dataset.target;renderSkuTargets()" aria-pressed="${g.id===o.target}">${esc(g.id)} · ${esc(g.name)} · ${o.kind==='sku'?g.members.length+' 个 SKU':g.children.length+' 个子层'}</button>`).join('')||'<p>没有匹配目标</p>':'';
+    const selected=all.find(g=>g.id===o.target);$('skuTargetStatus').textContent=o.action==='move'?selected?`目标：${selected.id} · ${selected.name}`:'请选择目标':'请核对影响范围后执行，取消不改变数据。';
+    $('skuOperationApply').disabled=o.action==='move'&&!selected;
+}
+async function applySkuOperation(){
+    const o=skuOperation;if(!o)return;
+    const operation=o.kind==='sku'?{action:'edit_skus',operation:o.action,members:o.refs,target:o.target}:{action:'edit_parents',operation:o.action,groups:o.ids,target:o.target};
+    if(await updateDraft(operation)){skuSelection.clear();parentSelection.clear();$('skuOperationDialog').close();if($('addDialog').open)$('addDialog').close();renderSkuDraft();}
+}
 
 function renderProducts() {
     if(currentSnapshot.member_kind==='sku')return renderSkuDraft();
+    document.querySelector('.review-layout').hidden=false;$('parentWorkspace').hidden=true;
     reviewControls.hidden=false;
     reviewControls.querySelector('.review-tabs').hidden=false;
     reviewControls.querySelector('.filter-panel').hidden=false;
@@ -581,7 +706,9 @@ function updateSaveGate() {
     $('saveDraft').disabled=!!snapshot?.migration_note;
     if(snapshot?.member_kind==='sku'){
         $('saveStatus').textContent=!snapshot.dirty&&snapshot.saved_at?`已保存 · ${fmtDayTime(snapshot.saved_at)}`:'';
-        $('saveAndView').disabled=snapshot.groups.some(g=>!groupConfirmed(g));
+        const gate=snapshot.confirmation_gate;
+        if(gate&&!gate.ready)$('saveStatus').textContent+=(snapshot.dirty?'未保存 · ':' · ')+gate.reasons.join('；');
+        $('saveAndView').disabled=editBusy||!gate?.ready;
         return;
     }
     $('saveStatus').textContent=snapshot&&!snapshot.dirty&&snapshot.saved_at?`已保存 · ${fmtDayTime(snapshot.saved_at)}`:'';
@@ -601,6 +728,7 @@ async function joinCandidate() {
     if(candidateTarget&&await mutate('move',compareProduct,candidateTarget))$('compareDialog').close();
 }
 function openAdd() {
+    skuAddSelection.clear();
     const sku=currentSnapshot?.member_kind==='sku';
     addPage=0;
     addDialog.querySelector('h2').textContent=sku?'组内新增 SKU':'组内新增商品';
@@ -620,13 +748,14 @@ function renderAddResults() {
     $('addPrev').disabled=addPage===0;$('addNext').disabled=(addPage+1)*30>=matches.length;
     $('addResults').scrollTop=0;refreshSourceLinks();
 }
+let skuAddSelection=new Set();
 function renderSkuAddResults(){
     const q=$('addQuery').value.trim().toLocaleLowerCase();
     const matches=currentSnapshot.members.filter(m=>skuGroupFor(m)?.id!==selectedGroup&&[m.product_name,m.raw_sku_name,m.merchant_code,...(m.merchant_codes||[]),m.offer_id,m.sku_id,m.shop_key,skuShopName(m),skuGroupFor(m)?.id].some(v=>String(v||'').toLocaleLowerCase().includes(q)));
-    $('addCount').textContent=`${matches.length} 个 SKU · ${addPage+1} / ${Math.max(1,Math.ceil(matches.length/30))}`;
-    $('addResults').innerHTML=matches.slice(addPage*30,addPage*30+30).map(m=>{const g=skuGroupFor(m);return `<section class="search-item">${productPhoto(m)}<div class="member-info"><h4>${esc(m.product_name||m.offer_id)} ${sourceIcon(m)}</h4><p>${esc(m.raw_sku_name||'（空）')} · ${esc(skuShopName(m))} · ${esc(m.offer_id)} · 平台 SKU ${esc(m.sku_id)} · 销量 ${esc(m.sales)}</p>${skuCode(m)}<p>${esc(g?.id||'')} · ${esc(skuStatus(g||{}))}</p></div><button data-mutation onclick="addMember(${skuMemberIndex(m)})">添加到当前组</button></section>`;}).join('')||'<p>没有匹配 SKU</p>';
+    addPage=Math.min(addPage,Math.max(0,Math.ceil(matches.length/30)-1));
+    $('addCount').textContent=`${matches.length} 个 SKU · ${addPage+1} / ${Math.max(1,Math.ceil(matches.length/30))} · 已选 ${skuAddSelection.size}`;
+    $('addResults').innerHTML=`<button data-mutation onclick="previewSkus('move',currentSnapshot.members.filter(m=>skuAddSelection.has(skuMemberKey(m))),selectedGroup)">将所选 SKU 添加到当前子层</button>`+matches.slice(addPage*30,addPage*30+30).map(m=>`<section class="search-item"><input type="checkbox" aria-label="添加 SKU ${esc(m.sku_id)}" data-index="${skuMemberIndex(m)}" ${skuAddSelection.has(skuMemberKey(m))?'checked':''} onchange="const key=skuMemberKey(currentSnapshot.members[Number(this.dataset.index)]);this.checked?skuAddSelection.add(key):skuAddSelection.delete(key);renderSkuAddResults()">${productPhoto(m)}<div class="member-info"><h4>${esc(m.raw_sku_name||m.sku_id)}</h4><p>${esc(m.product_name)} · ${esc(m.shop_key)} · ${esc(m.offer_id)} · ${esc(m.sku_id)}</p>${skuCode(m)}<p>${esc(skuGroupFor(m)?.id)}</p></div></section>`).join('');
     $('addPrev').disabled=addPage===0;$('addNext').disabled=(addPage+1)*30>=matches.length;
-    $('addResults').scrollTop=0;refreshSourceLinks();
 }
 async function addMember(index) {if(await mutate('move',index,selectedGroup))$('addDialog').close();}
 // 「模型匹配同款」控件：按钮常驻，只有存在可重试的模型判断失败才可用（票 17）。

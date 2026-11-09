@@ -37,6 +37,7 @@ from bestseller_monitor.sku_grouping import identity as sku_identity
 from bestseller_monitor.sku_matching import evidence_version as sku_evidence_version
 from tests.git_repos import GitSandbox, WorldTemplate
 from helpers import product_picture
+from sku_confirmation_helpers import seed_legacy_exclusion
 
 
 def git_bytes(args, **kwargs) -> bytes:
@@ -511,14 +512,15 @@ class DecisionMergeTests(SkuSharingCase):
         self.assertEqual("m2", conflict.incoming_machine)
         self.assertEqual(("s1", "s2", "s3"), conflict.members, "冲突记的是两侧牵涉的身份并集")
 
-    def test_an_exclusion_conflicts_with_a_foreign_group(self):
+    def test_legacy_exclusion_is_archived_without_blocking_a_foreign_group(self):
         self.merge("m1", groups=[self.group_row(["s1", "s2"], group_id="g-1")])
         result = self.merge("m2", excluded_skus=[["s1", "m2"]])
-        self.assertEqual(0, result.adopted["sku_excluded_skus"])
-        self.assertEqual([], self.ledger()["excluded_skus"])
-        (conflict,) = self.conflicts()
-        self.assertEqual("group_vs_exclusion", conflict.kind)
-        self.assertEqual(("s1", "s2"), conflict.members)
+        self.assertEqual(1, result.adopted["sku_excluded_skus"])
+        self.assertEqual([["s1", "m2"]], self.ledger()["excluded_skus"])
+        self.assertEqual(1, len(self.groups()))
+        self.assertEqual([], self.conflicts())
+        with closing(sqlite3.connect(self.store)) as conn:
+            self.assertEqual(1, conn.execute("SELECT count(*) FROM sku_legacy_exclusions").fetchone()[0])
 
     def test_a_group_conflicts_with_a_local_exclusion_pair(self):
         self.merge("m1", excluded_pairs=[["s1", "s2"]])
@@ -535,7 +537,7 @@ class DecisionMergeTests(SkuSharingCase):
         result = self.merge("m1", groups=[self.group_row(["s1", "s2"], group_id="g-1")])
         # 两行都没显式带来源：按通道来源记 m1，因此后一条算「同一台机器在更新自己」。
         self.assertEqual(1, result.adopted["sku_manual_groups"])
-        self.assertEqual([], self.ledger()["excluded_skus"], "同一台机器的新话覆盖旧话")
+        self.assertEqual([["s1", "m1"]], self.ledger()["excluded_skus"], "历史排除保留，正常人工判断仍可采用")
         self.assertEqual(1, len(self.groups()))
 
     def test_a_clashing_self_update_retires_nothing(self):
@@ -584,7 +586,8 @@ class DecisionMergeTests(SkuSharingCase):
         before = self.ledger()["excluded_skus"]
         self.merge("m1", excluded_skus=[[first, "m1"]])
         self.assertEqual(before, self.ledger()["excluded_skus"], "矛盾时先不动本机一侧")
-        self.assertTrue(self.conflicts(), "矛盾照记")
+        self.assertEqual([], self.conflicts(), "旧排除不再与正常组制造冲突")
+        self.assertEqual(1, len(self.groups()))
 
     def test_two_element_exclusion_rows_stamp_the_channel_source(self):
         """审查发现的边界：只带两端的排除行（[身份]／[a, b]）不能把第二端当来源机器。"""
@@ -642,27 +645,29 @@ class LedgerWriteTests(unittest.TestCase):
         versions = dict((member, version) for member, version in row["members"])
         self.assertEqual(sku_evidence_version(self.evidence(first, b)), versions[sku_identity(b)])
 
-    def test_saving_an_exclusion_writes_the_exclusion_to_the_ledger(self):
+    def test_saving_restored_legacy_exclusion_preserves_history(self):
         a, b = self.two_members()
         first = self.analyze()
-        self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        restored = seed_legacy_exclusion(self.service, first, b)
+        self.assertFalse(self.group_for(restored, b)["confirmed"])
+        self.assertFalse(self.group_for(restored, b)["excluded_group"])
         self.service.save_draft(first["id"])
         ledger = self.ledger()
-        self.assertEqual([[sku_identity(b), self.service.config.machine]],
-                         [[entry[0], entry[1]] for entry in ledger["excluded_skus"]])
-        excluded = [row for row in ledger["groups"] if row["excluded"]]
-        self.assertEqual(1, len(excluded), "人工排除的独立组也进账本（带排除旗标）")
+        self.assertEqual([[sku_identity(b), self.service.config.machine]], ledger["excluded_skus"])
+        self.assertTrue([row for row in ledger["groups"] if row["excluded"]], "未裁决的恢复不伪造新人工判断")
 
-    def test_undoing_an_exclusion_removes_its_row(self):
+    def test_manual_move_after_restoration_keeps_legacy_rows(self):
         a, b = self.two_members()
         first = self.analyze()
-        self.service.edit_group(first["id"], "exclude", self.group_for(first, b)["id"], b)
+        restored = seed_legacy_exclusion(self.service, first, b)
+        self.service.edit_skus(first["id"], "move", [b], self.group_for(restored, a)["id"])
         self.service.save_draft(first["id"])
-        self.assertEqual(1, len(self.ledger()["excluded_skus"]))
-        excluded_group = self.group_for(self.service.get(first["id"]), b)["id"]
-        self.service.edit_group(first["id"], "undo_exclude", excluded_group, b)
-        self.service.save_draft(first["id"])
-        self.assertEqual([], self.ledger()["excluded_skus"], "撤掉的排除从账本里撤下")
+        ledger = self.ledger()
+        self.assertEqual(1, len(ledger["excluded_skus"]))
+        active = [row for row in ledger["groups"] if not row["excluded"]]
+        self.assertTrue(any({sku_identity(a), sku_identity(b)} <= {key for key, _ in row["members"]} for row in active))
+        again = self.service.retry_matching(first["id"])
+        self.assertEqual(self.group_for(again, a)["id"], self.group_for(again, b)["id"])
 
     def test_resaving_after_evidence_change_refreshes_versions(self):
         a, b = self.two_members()
@@ -856,7 +861,7 @@ class CrossMachineTests(CrossMachineCase):
             self.assertEqual(0, len(self.calls))
             self.assertTrue(DraftStore(self.service.config.store, "m-test").sku_conflicts() == [])
 
-    def test_local_exclusion_beats_incoming_group_and_records_conflict(self):
+    def test_legacy_exclusion_does_not_block_incoming_normal_group(self):
         a = self.seed("#A#", image=product_picture("red"))
         b = self.seed("无码", shop="B01", image=product_picture("blue"))
         self.result = dict(same=False, confidence=.95, reason="不同主体")
@@ -871,24 +876,17 @@ class CrossMachineTests(CrossMachineCase):
             self.seed("#A#", image=product_picture("red"))
             self.seed("无码", shop="B01", image=product_picture("blue"))
             local = self.analyze()
-            self.service.edit_group(local["id"], "exclude", self.group_for(local, b)["id"], b)
-            self.service.save_draft(local["id"])          # 本机决定先落账本
+            seed_legacy_exclusion(self.service, local, b)
             outcome = self.collect("m2")
             (collected,) = outcome.results
-            self.assertEqual(1, len(collected.conflicts), "外来组与本机排除矛盾：收取时记冲突")
-            self.assertEqual(0, collected.adopted_total, "矛盾行不并进本机账本")
-            ledger = DraftStore(self.service.config.store, "m-test").sku_ledger()
-            self.assertEqual([], [row for row in ledger["groups"]
-                                  if {sku_identity(a), sku_identity(b)}
-                                  <= {member for member, _ in row["members"]}],
-                             "外来组没有并进本机账本")
+            self.assertEqual(0, len(collected.conflicts))
+            self.assertGreater(collected.adopted_total, 0)
             again = self.service.retry_matching(local["id"])
-            self.assertTrue(self.group_for(again, b)["excluded_group"], "本机排除原样保留")
-            self.assertNotEqual(self.group_for(again, a)["id"], self.group_for(again, b)["id"])
-            conflicts = DraftStore(self.service.config.store, "m-test").sku_conflicts()
-            self.assertEqual("group_vs_exclusion", conflicts[0].kind)
+            self.assertFalse(self.group_for(again, b)["excluded_group"])
+            self.assertEqual(self.group_for(again, a)["id"], self.group_for(again, b)["id"])
+            self.assertEqual([], DraftStore(self.service.config.store, "m-test").sku_conflicts())
 
-    def test_replay_protects_legacy_saved_draft_against_shared_row(self):
+    def test_legacy_draft_restoration_accepts_shared_normal_decision(self):
         a = self.seed("#A#", image=product_picture("red"))
         b = self.seed("无码", shop="B01", image=product_picture("blue"))
         self.result = dict(same=False, confidence=.95, reason="不同主体")
@@ -903,20 +901,14 @@ class CrossMachineTests(CrossMachineCase):
             self.seed("#A#", image=product_picture("red"))
             self.seed("无码", shop="B01", image=product_picture("blue"))
             local = self.analyze()
-            drafted = self.service.edit_group(local["id"], "exclude",
-                                              self.group_for(local, b)["id"], b)
-            # 旧口径草稿：决定只在草稿里、不在账本里（升级前保存的草稿就是这样）。
-            payload = copy.deepcopy(drafted)
-            payload.update(dirty=False, saved_at="2026-10-09T00:00:00+00:00")
-            self.service.store.write_sku(payload)
+            seed_legacy_exclusion(self.service, local, b, ledger=False, reopen=False)
             self.assertEqual([], DraftStore(self.service.config.store, "m-test").sku_ledger()["groups"])
-            self.collect("m2")                             # 外来组进账本（本机账本还没有反话）
+            self.collect("m2")
             result = self.service.start("2026-09-07", "2026-09-14")
-            self.assertTrue(self.group_for(result, b)["excluded_group"],
-                            "本机草稿的排除优先，外来组不套上")
-            self.assertNotEqual(self.group_for(result, a)["id"], self.group_for(result, b)["id"])
-            conflicts = DraftStore(self.service.config.store, "m-test").sku_conflicts()
-            self.assertEqual("group_vs_exclusion", conflicts[0].kind, "回放期矛盾落到冲突账")
+            self.assertFalse(self.group_for(result, b)["excluded_group"])
+            self.assertEqual(self.group_for(result, a)["id"], self.group_for(result, b)["id"])
+            self.assertEqual(1, result["restored_exclusion_count"])
+            self.assertEqual([], DraftStore(self.service.config.store, "m-test").sku_conflicts())
 
     def test_split_and_mixed_code_decisions_replay_across_machines(self):
         left = self.seed("#A#")
@@ -1074,7 +1066,7 @@ class CrossMachineBrowserTests(CrossMachineCase):
             page.locator("#end").fill("2026-09-14")
             page.locator("#begin").click()
             page.locator("#skuQuery").fill("B01")
-            card = page.locator(".sku-evidence-card").filter(has_text="原始 SKU 名称：无码")
+            card = page.locator(".sku-evidence-card").filter(has_text="无码")
             expect(card).to_contain_text("共享来的推荐理由：杯口与底座证据更完整")
             expect(card).to_contain_text("其他候选")
             expect(card).to_contain_text("多候选推荐")

@@ -82,6 +82,10 @@ def create_server(service, port=0):
                         return self._export(service, data)
                     if data.get('action') in SAVE_ACTIONS:
                         return self._save_action(service, data)
+                    if data.get('action') == 'edit_skus':
+                        return self.reply(service.edit_skus(data['id'], data['operation'], data['members'], data.get('target')))
+                    if data.get('action') == 'edit_parents':
+                        return self.reply(service.edit_parent_groups(data['id'], data['operation'], data['groups'], data.get('target')))
                     if data.get('action') == 'confirm_groups':
                         return self.reply(service.confirm_groups(data['id'], data['groups']))
                     if data.get('action') == 'withdraw':
