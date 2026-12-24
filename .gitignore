@@ -53,3 +53,11 @@ venv/
 .codex/
 .scratch/
 /work/
+
+# 销量分析 fixture 测试程序与它的自测脚本（依赖 .scratch 里的本机测试数据，其他机器没有，不进代码仓）
+/fixture_analyze.py
+/shells/fixture_analysis_launcher.py
+/shells/bestseller_analysis_fixture.spec
+/dist/bestseller_analysis_fixture.exe
+/tools/build_fixture_exe.py
+/tests/test_fixture_*.py
